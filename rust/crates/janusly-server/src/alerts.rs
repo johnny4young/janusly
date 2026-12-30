@@ -12,17 +12,17 @@ use janusly_core::alerts_core::{
 };
 use janusly_core::orgconfig::{get_definition, resolve_one};
 use janusly_core::secretstore::CredentialMasterKeyRing;
-use janusly_db::credentials::{insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row_tx};
 use janusly_db::dag_worker as db_dw;
 use janusly_db::engine_extras as db_ex;
 use janusly_db::trigger_ingest as db_ti;
 use janusly_db::workflow_meta as db_meta;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::outbound_http::{fetch_http_target, FetchOptions};
+use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::routes::credentials::resolve_credential_secret_ref;
 
 const MAX_CONCURRENT_ALERT_DELIVERIES: usize = 32;
@@ -64,12 +64,7 @@ pub async fn dispatch_alert(
     let mut tasks = Vec::new();
 
     for policy in policies {
-        let params_map = policy
-            .parameters
-            .0
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+        let params_map = policy.parameters.0.as_object().cloned().unwrap_or_default();
         if !alert_policy_matches(trigger, &params_map, &payload) {
             continue;
         }
@@ -168,11 +163,7 @@ async fn deliver_alert(
         .channels
         .0
         .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_object().cloned())
-                .collect()
-        })
+        .map(|arr| arr.iter().filter_map(|v| v.as_object().cloned()).collect())
         .unwrap_or_default();
 
     let mut handles = Vec::with_capacity(channels.len());
@@ -275,11 +266,11 @@ async fn deliver_alert_channel(
             if cred_name.is_empty() {
                 return Some("dispatcher_unavailable".to_owned());
             }
-            let hook_url = match resolve_slack_alert_webhook(pool, master_keys, org_id, cred_name).await
-            {
-                Ok(u) => u,
-                Err(code) => return Some(code.to_owned()),
-            };
+            let hook_url =
+                match resolve_slack_alert_webhook(pool, master_keys, org_id, cred_name).await {
+                    Ok(u) => u,
+                    Err(code) => return Some(code.to_owned()),
+                };
             let mut card_payload = payload.clone();
             if let Some(uid) = payload
                 .get("assigneeUserId")
@@ -304,14 +295,10 @@ async fn resolve_slack_alert_webhook(
     org_id: &str,
     cred_name: &str,
 ) -> Result<String, &'static str> {
-    let row = db_ti::get_webhook_credential_by_name_and_kind(
-        pool,
-        org_id,
-        "slack_webhook",
-        cred_name,
-    )
-    .await
-    .map_err(|_| "credential_unavailable")?;
+    let row =
+        db_ti::get_webhook_credential_by_name_and_kind(pool, org_id, "slack_webhook", cred_name)
+            .await
+            .map_err(|_| "credential_unavailable")?;
     let Some(row) = row else {
         return Err("credential_not_found");
     };
@@ -470,7 +457,10 @@ pub async fn maybe_trip_circuit_breaker(
     else {
         return;
     };
-    let streak = statuses.iter().take_while(|s| s.as_str() == "failed").count() as i64;
+    let streak = statuses
+        .iter()
+        .take_while(|s| s.as_str() == "failed")
+        .count() as i64;
     if streak < threshold {
         return;
     }
@@ -526,7 +516,10 @@ pub async fn maybe_trip_circuit_breaker(
     alert_payload.insert("consecutiveFailures".to_owned(), json!(streak));
     alert_payload.insert("threshold".to_owned(), json!(threshold));
     alert_payload.insert("runId".to_owned(), json!(run_id));
-    alert_payload.insert("dedupeKey".to_owned(), json!(format!("breaker:{workflow_id}")));
+    alert_payload.insert(
+        "dedupeKey".to_owned(),
+        json!(format!("breaker:{workflow_id}")),
+    );
     dispatch_alert(
         pool,
         master_keys,

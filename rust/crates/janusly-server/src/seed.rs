@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use reqwest::Method;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use url::Url;
 
 fn env_or(key: &str, fallback: &str) -> String {
@@ -37,7 +37,12 @@ impl SeedClient {
         })
     }
 
-    async fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), String> {
         let url = self
             .base
             .join(path)
@@ -49,7 +54,9 @@ impl SeedClient {
             .header("x-user-id", &self.user_id)
             .header("accept", "application/json");
         if let Some(b) = body {
-            req = req.header("content-type", "application/json").body(b.to_string());
+            req = req
+                .header("content-type", "application/json")
+                .body(b.to_string());
         }
         let resp = req
             .send()
@@ -68,7 +75,12 @@ impl SeedClient {
         Ok((status, decoded))
     }
 
-    async fn must(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    async fn must(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
         let (status, decoded) = self.call(method, path, body).await?;
         if !(200..=299).contains(&status) {
             return Err(format!("seed: call {path} failed: {status} {decoded}"));
@@ -83,7 +95,8 @@ impl SeedClient {
             println!("  workflow {id} already present");
             return Ok(());
         }
-        self.must(Method::POST, "/workflows/save", Some(&doc)).await?;
+        self.must(Method::POST, "/workflows/save", Some(&doc))
+            .await?;
         println!("  workflow {id} saved");
         Ok(())
     }
@@ -152,7 +165,9 @@ pub async fn run_seed_cli() -> Result<(), String> {
             "kind": kind,
             "secretValue": format!("demo-secret-{name}"),
         });
-        let (status, decoded) = client.call(Method::POST, "/credentials", Some(&payload)).await?;
+        let (status, decoded) = client
+            .call(Method::POST, "/credentials", Some(&payload))
+            .await?;
         if !(200..=299).contains(&status) {
             let err = decoded.get("error").cloned().unwrap_or(Value::Null);
             println!("  credential {name} skipped: {status} {err}");
@@ -289,7 +304,10 @@ pub async fn run_seed_cli() -> Result<(), String> {
         for i in 0..3 {
             started.push(
                 client
-                    .start_saved("demo-pipeline", Some(json!({ "total": format!("{}", 100 + i) })))
+                    .start_saved(
+                        "demo-pipeline",
+                        Some(json!({ "total": format!("{}", 100 + i) })),
+                    )
                     .await?,
             );
         }
@@ -297,7 +315,10 @@ pub async fn run_seed_cli() -> Result<(), String> {
         for _ in 0..2 {
             started.push(client.start_saved("demo-flaky-ingest", None).await?);
         }
-        println!("  started {} runs; waiting for terminal states…", started.len());
+        println!(
+            "  started {} runs; waiting for terminal states…",
+            started.len()
+        );
         let deadline = Instant::now() + Duration::from_secs(60);
         for id in &started {
             loop {

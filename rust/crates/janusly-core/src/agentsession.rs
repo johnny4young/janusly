@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::wire::format_rfc3339_nano;
@@ -175,17 +175,17 @@ pub fn project(events: &[EventRow]) -> Graph {
         let pos = ensure_lane(&mut lanes, &mut index, &event.agent_id);
         match event.event_type.as_str() {
             TYPE_SUBAGENT_STARTED => {
-                let parent_resolved =
-                    if !event.parent_agent_id.is_empty() && event.parent_agent_id != event.agent_id
-                    {
-                        if index.contains_key(&event.parent_agent_id) {
-                            Some(event.parent_agent_id.clone())
-                        } else {
-                            Some(MAIN_LANE.to_owned())
-                        }
+                let parent_resolved = if !event.parent_agent_id.is_empty()
+                    && event.parent_agent_id != event.agent_id
+                {
+                    if index.contains_key(&event.parent_agent_id) {
+                        Some(event.parent_agent_id.clone())
                     } else {
-                        None
-                    };
+                        Some(MAIN_LANE.to_owned())
+                    }
+                } else {
+                    None
+                };
                 let target = &mut lanes[pos];
                 target.live = true;
                 if !event.agent_type.is_empty() {
@@ -596,15 +596,23 @@ mod tests {
             status: String::new(),
             duration_ms: None,
             refs_json: None,
-            at: Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, seq as u32 % 60).unwrap(),
+            at: Utc
+                .with_ymd_and_hms(2026, 12, 1, 12, 0, seq as u32 % 60)
+                .unwrap(),
         }
     }
 
     #[test]
     fn read_status_transitions() {
         let base = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
-        assert_eq!(read_status("ended", base, base + Duration::hours(2)), "ended");
-        assert_eq!(read_status("running", base, base + Duration::minutes(30)), "running");
+        assert_eq!(
+            read_status("ended", base, base + Duration::hours(2)),
+            "ended"
+        );
+        assert_eq!(
+            read_status("running", base, base + Duration::minutes(30)),
+            "running"
+        );
         assert_eq!(
             read_status("running", base, base + Duration::seconds(30 * 60 + 1)),
             "idle"
@@ -698,7 +706,10 @@ mod tests {
         assert_eq!(draft.agents.len(), 1);
         assert_eq!(draft.agents[0].node_id, "agent_1");
         assert_eq!(draft.mcp_servers, vec!["slack", "stripe"]);
-        assert_eq!(draft.placeholders, vec!["/nodes/agent_1/config/goal", "/outputs/result"]);
+        assert_eq!(
+            draft.placeholders,
+            vec!["/nodes/agent_1/config/goal", "/outputs/result"]
+        );
         let digest = workflow_draft_digest("", br#"{"id":"wf_test"}"#, b"[]");
         assert_eq!(digest.len(), 64);
     }

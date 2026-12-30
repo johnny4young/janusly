@@ -71,9 +71,8 @@ impl std::fmt::Display for CatalogError {
 }
 
 pub fn has_control_chars(s: &str) -> bool {
-    s.chars().any(|r| {
-        r.is_control() || matches!(r, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}')
-    })
+    s.chars()
+        .any(|r| r.is_control() || matches!(r, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'))
 }
 
 pub fn is_prototype_key(key: &str) -> bool {
@@ -218,14 +217,18 @@ pub fn validate_lookup_path(path: &str) -> Result<Vec<String>, CatalogError> {
     Ok(segments.into_iter().map(str::to_owned).collect())
 }
 
-pub fn sanitize_attributes(attrs: Option<&Map<String, Value>>) -> Result<(Map<String, Value>, usize), CatalogError> {
+pub fn sanitize_attributes(
+    attrs: Option<&Map<String, Value>>,
+) -> Result<(Map<String, Value>, usize), CatalogError> {
     let Some(attrs) = attrs else {
         return Ok((Map::new(), 0));
     };
     let mut redacted = 0usize;
     let clean = sanitize_object(attrs, 1, &mut redacted, true)?;
     let raw = serde_json::to_vec(&Value::Object(clean.clone())).map_err(|_| {
-        CatalogError::InvalidInput("invalid catalog input: attributes must be valid JSON".to_owned())
+        CatalogError::InvalidInput(
+            "invalid catalog input: attributes must be valid JSON".to_owned(),
+        )
     })?;
     let growth = fixed_point_growth_map(&clean);
     if raw.len().saturating_add(growth) > MAX_ATTRIBUTES_BYTES {
@@ -322,7 +325,9 @@ fn sanitize_value(
 
 fn validate_json_number(s: &str) -> Result<(), CatalogError> {
     let f: f64 = s.parse().map_err(|_| {
-        CatalogError::InvalidInput("invalid catalog input: numeric attribute out of range".to_owned())
+        CatalogError::InvalidInput(
+            "invalid catalog input: numeric attribute out of range".to_owned(),
+        )
     })?;
     if !f.is_finite() {
         return Err(CatalogError::InvalidInput(

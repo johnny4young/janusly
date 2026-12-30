@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::orgconfig::scrub_secret_shapes;
-use crate::webhooksig::{parse_header, verify, Posture};
+use crate::webhooksig::{Posture, parse_header, verify};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -87,12 +87,7 @@ pub fn sign_hook_body(key: &str, unix_seconds: i64, body: &[u8]) -> String {
     format!("t={t},v1={}", hex::encode(mac.finalize().into_bytes()))
 }
 
-pub fn verify_hook_signature(
-    header: &str,
-    key: &str,
-    body: &str,
-    now_unix_seconds: i64,
-) -> bool {
+pub fn verify_hook_signature(header: &str, key: &str, body: &str, now_unix_seconds: i64) -> bool {
     let (timestamp_raw, candidates) = parse_header(header, "t", "v1");
     if candidates.iter().any(|c| !HEX_SIG_RE.is_match(c)) {
         return false;
@@ -103,7 +98,15 @@ pub fn verify_hook_signature(
         timestamp_millis: false,
         asymmetric_skew_reasons: false,
     };
-    verify(&timestamp_raw, &candidates, body, key, now_unix_seconds, &posture).is_ok()
+    verify(
+        &timestamp_raw,
+        &candidates,
+        body,
+        key,
+        now_unix_seconds,
+        &posture,
+    )
+    .is_ok()
 }
 
 /* --------------------- CloudEvents 1.0 Strict Parser ---------------------- */
@@ -176,7 +179,9 @@ pub struct HookEvent {
 
 impl HookEvent {
     pub fn runtime(&self) -> &str {
-        self.source.strip_prefix(SOURCE_PREFIX).unwrap_or(&self.source)
+        self.source
+            .strip_prefix(SOURCE_PREFIX)
+            .unwrap_or(&self.source)
     }
 }
 
@@ -189,11 +194,18 @@ pub fn is_closing_event(event_type: &str) -> bool {
 
 fn allowed_data_fields(event_type: &str) -> Option<&'static [&'static str]> {
     match event_type {
-        TYPE_SESSION_STARTED => Some(&["sessionId", "agentId", "project", "runtimeVersion", "model"]),
-        TYPE_PROMPT_SUBMITTED => Some(&["sessionId", "agentId"]),
-        TYPE_TOOL_REQUESTED => {
-            Some(&["sessionId", "agentId", "toolUseId", "tool", "toolKind", "mcpServer"])
+        TYPE_SESSION_STARTED => {
+            Some(&["sessionId", "agentId", "project", "runtimeVersion", "model"])
         }
+        TYPE_PROMPT_SUBMITTED => Some(&["sessionId", "agentId"]),
+        TYPE_TOOL_REQUESTED => Some(&[
+            "sessionId",
+            "agentId",
+            "toolUseId",
+            "tool",
+            "toolKind",
+            "mcpServer",
+        ]),
         TYPE_TOOL_COMPLETED => Some(&[
             "sessionId",
             "agentId",
@@ -257,9 +269,7 @@ fn valid_text(value: &str, max_chars: usize, required: bool) -> bool {
     if value.is_empty() {
         return !required;
     }
-    value.chars().count() <= max_chars
-        && value.trim() == value
-        && !value.chars().any(is_invisible)
+    value.chars().count() <= max_chars && value.trim() == value && !value.chars().any(is_invisible)
 }
 
 fn identity_sensitive(values: &[&str]) -> bool {
@@ -751,7 +761,8 @@ pub fn expected_output_diff_path(
         let want = &expected[key];
         let got = actual.get(key);
         if let (Some(want_map), Some(Value::Object(got_map))) = (want.as_object(), got) {
-            if let Some(diff) = expected_output_diff_path(got_map, want_map, &format!("{path}/{key}"))
+            if let Some(diff) =
+                expected_output_diff_path(got_map, want_map, &format!("{path}/{key}"))
             {
                 return Some(diff);
             }

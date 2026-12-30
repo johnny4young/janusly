@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use serde_json::value::RawValue;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgPool};
 
@@ -358,10 +358,7 @@ pub async fn get_alert_policy(
     .await
 }
 
-pub async fn insert_alert_policy(
-    pool: &PgPool,
-    p: NewAlertPolicy<'_>,
-) -> Result<(), sqlx::Error> {
+pub async fn insert_alert_policy(pool: &PgPool, p: NewAlertPolicy<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
         INSERT INTO alert_policies (id, org_id, name, trigger, parameters, channels, cooldown_seconds, enabled, created_by)

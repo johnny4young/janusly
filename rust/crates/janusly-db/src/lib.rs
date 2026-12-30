@@ -18,6 +18,7 @@ pub mod oauth;
 pub mod ops_rollout;
 pub mod org_admin;
 pub mod org_catalog;
+pub mod org_extras;
 pub mod productsurface;
 pub mod prompts;
 pub mod publish_requests;
@@ -38,7 +39,6 @@ pub mod system_ops;
 pub mod trigger_ingest;
 pub mod upstream;
 pub mod usage;
-pub mod org_extras;
 pub mod workflow_health;
 pub mod workflow_lifecycle;
 pub mod workflow_meta;
@@ -46,8 +46,8 @@ pub mod workflows;
 
 use std::time::Duration;
 
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 
 pub async fn connect_api_pool(
     database_url: &str,

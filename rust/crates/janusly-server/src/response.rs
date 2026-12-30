@@ -3,7 +3,7 @@ use axum::http::header::{self, HeaderValue};
 use axum::http::{Response, StatusCode};
 use janusly_core::headers::X_REQUEST_ID;
 use serde::Serialize;
-use serde_json::value::{to_raw_value, RawValue};
+use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Map, Value};
 
 #[derive(Clone)]
@@ -118,7 +118,11 @@ pub fn write_versioned(request_id: &str, result: OpResult) -> Response<Body> {
 
     let code = result.code.unwrap_or_else(|| "internal_error".to_owned());
     let (status, message, params) = if code == "internal_error" {
-        (StatusCode::INTERNAL_SERVER_ERROR, "Internal error".to_owned(), None)
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error".to_owned(),
+            None,
+        )
     } else {
         (
             result.status,
@@ -137,10 +141,7 @@ pub fn write_versioned(request_id: &str, result: OpResult) -> Response<Body> {
     let mut envelope = Map::new();
     envelope.insert("apiVersion".to_owned(), Value::String("v1".to_owned()));
     envelope.insert("error".to_owned(), Value::Object(err_obj));
-    envelope.insert(
-        "requestId".to_owned(),
-        Value::String(request_id.to_owned()),
-    );
+    envelope.insert("requestId".to_owned(), Value::String(request_id.to_owned()));
     let bytes = serde_json::to_vec(&Value::Object(envelope)).unwrap_or_else(|_| b"{}".to_vec());
     raw_json_response(status, Some(request_id), bytes)
 }
@@ -206,13 +207,18 @@ pub fn write_identity_unauthorized() -> Response<Body> {
     ))
 }
 
-fn raw_json_response(status: StatusCode, request_id: Option<&str>, mut bytes: Vec<u8>) -> Response<Body> {
+fn raw_json_response(
+    status: StatusCode,
+    request_id: Option<&str>,
+    mut bytes: Vec<u8>,
+) -> Response<Body> {
     // Go's json.NewEncoder(w).Encode appends a trailing newline.
     bytes.push(b'\n');
 
-    let mut builder = Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    let mut builder = Response::builder().status(status).header(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
     if let Some(id) = request_id
         && let Ok(val) = HeaderValue::from_str(id)
     {

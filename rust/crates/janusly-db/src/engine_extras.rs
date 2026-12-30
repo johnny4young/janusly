@@ -279,7 +279,10 @@ pub async fn insert_tool_approval_tx(
     .await
 }
 
-pub async fn expire_tool_approval_tx(conn: &mut PgConnection, id: &str) -> Result<u64, sqlx::Error> {
+pub async fn expire_tool_approval_tx(
+    conn: &mut PgConnection,
+    id: &str,
+) -> Result<u64, sqlx::Error> {
     sqlx::query(
         "UPDATE tool_approval_requests SET status = 'expired' \
          WHERE id = $1 AND status = 'pending' AND consumed_at IS NULL AND expires_at <= now()",

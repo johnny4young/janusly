@@ -3,8 +3,8 @@
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::types::Json;
 use sqlx::PgPool;
+use sqlx::types::Json;
 
 /* ------------------------------ Scheduler --------------------------------- */
 
@@ -504,6 +504,27 @@ pub async fn enqueue_run_summary_memory_job(
     .execute(pool)
     .await
     .map(|_| ())
+}
+
+pub async fn enqueue_run_summary_memory_job_if_enabled_tx(
+    conn: &mut sqlx::PgConnection,
+    org_id: &str,
+    run_id: &str,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO run_summary_memory_jobs (org_id, run_id) \
+         SELECT $1, $2 \
+         WHERE EXISTS ( \
+           SELECT 1 FROM org_configs \
+           WHERE org_id = $1 AND key = 'memory.enabled' AND value_json = 'true'::jsonb \
+         ) \
+         ON CONFLICT (org_id, run_id) DO NOTHING",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .execute(conn)
+    .await
+    .map(|r| r.rows_affected())
 }
 
 pub async fn claim_run_summary_memory_job(

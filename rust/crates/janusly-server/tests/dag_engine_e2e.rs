@@ -5,9 +5,9 @@ use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_core::workflow::parse_workflow;
 use janusly_db::connect_api_pool;
 use janusly_server::dag_engine::DagEngine;
-use janusly_server::run_engine::{start_run, RawStartInput};
-use serde_json::{json, Value};
-use tokio::sync::{watch, Mutex};
+use janusly_server::run_engine::{RawStartInput, start_run};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
 // Serialize tests sharing the global Postgres run_nodes queue so a background worker pool
@@ -113,12 +113,13 @@ async fn dag_engine_executes_linear_conditional_fork_join_loop_and_outputs() {
     assert_eq!(out["upper"], json!("JANUSLY"));
     assert_eq!(out["sum"], json!(6.0));
 
-    let no_status: String =
-        sqlx::query_scalar("SELECT status FROM run_nodes WHERE run_id = $1 AND node_id = 'no_path'")
-            .bind(&run_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let no_status: String = sqlx::query_scalar(
+        "SELECT status FROM run_nodes WHERE run_id = $1 AND node_id = 'no_path'",
+    )
+    .bind(&run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(no_status, "skipped");
 }
 
@@ -186,7 +187,9 @@ async fn dag_engine_handles_wait_until_router_and_background_worker_pool() {
     let (tx, rx) = watch::channel(false);
     let pool_engine = engine.clone();
     let worker_task = tokio::spawn(async move {
-        pool_engine.run_workers(rx, 2, Duration::from_millis(50)).await;
+        pool_engine
+            .run_workers(rx, 2, Duration::from_millis(50))
+            .await;
     });
 
     let mut final_status = String::new();
@@ -269,12 +272,11 @@ async fn dag_engine_routes_on_error_and_creates_dlq_for_unhandled_failure() {
 
     run_until_settled(&engine, 15).await;
 
-    let handled_status: String =
-        sqlx::query_scalar("SELECT status FROM runs WHERE id = $1")
-            .bind(&handled_run_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let handled_status: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = $1")
+        .bind(&handled_run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(handled_status, "succeeded");
     let handled_dlq: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM dead_letters WHERE run_id = $1")
@@ -322,19 +324,17 @@ async fn dag_engine_routes_on_error_and_creates_dlq_for_unhandled_failure() {
 
     run_until_settled(&engine, 15).await;
 
-    let unhandled_status: String =
-        sqlx::query_scalar("SELECT status FROM runs WHERE id = $1")
-            .bind(&unhandled_run_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let unhandled_status: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = $1")
+        .bind(&unhandled_run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(unhandled_status, "failed");
-    let dlq_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM dead_letters WHERE run_id = $1")
-            .bind(&unhandled_run_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let dlq_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dead_letters WHERE run_id = $1")
+        .bind(&unhandled_run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(dlq_count, 1);
     let rec_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM recovery_items ri \
@@ -492,10 +492,7 @@ async fn dag_engine_executes_subworkflow_and_human_form_signed_resume() {
             .await
             .unwrap();
     assert_eq!(parent_status, "succeeded");
-    assert_eq!(
-        parent_out.unwrap().0["final"],
-        json!("HELLO SUBWORKFLOW")
-    );
+    assert_eq!(parent_out.unwrap().0["final"], json!("HELLO SUBWORKFLOW"));
 }
 
 #[tokio::test]
@@ -1171,12 +1168,11 @@ async fn dag_worker_sql_retire_semantic_outcome_and_auto_healing_evidence() {
     assert_eq!(approval_status, "expired");
     assert!(consumed);
 
-    let case_source: String =
-        sqlx::query_scalar("SELECT source FROM recovery_cases WHERE id = $1")
-            .bind(&case_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let case_source: String = sqlx::query_scalar("SELECT source FROM recovery_cases WHERE id = $1")
+        .bind(&case_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(case_source, "semantic_violation");
 
     // 3. sweep_auto_healing_once copies validation_evidence_level when promoting.
@@ -1230,4 +1226,135 @@ async fn dag_worker_sql_retire_semantic_outcome_and_auto_healing_evidence() {
     .unwrap();
     assert_eq!(heal_status, "validated");
     assert_eq!(evidence.as_deref(), Some("live_verified"));
+
+    // 4. sso_connections enforces global uniqueness on (provider, provider_connection_id).
+    let shared_conn_id = format!("conn_{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO sso_connections (id, org_id, provider, provider_connection_id, status, enforced_sso) \
+         VALUES ($1, $2, 'workos', $3, 'active', false)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&org_id)
+    .bind(&shared_conn_id)
+    .execute(&pool)
+    .await
+    .expect("first org registers workos connection");
+
+    let other_org = format!("org-sso-dup-{}", Uuid::new_v4());
+    let dup_err = sqlx::query(
+        "INSERT INTO sso_connections (id, org_id, provider, provider_connection_id, status, enforced_sso) \
+         VALUES ($1, $2, 'workos', $3, 'active', false)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&other_org)
+    .bind(&shared_conn_id)
+    .execute(&pool)
+    .await
+    .expect_err("second org must not register the same workos provider_connection_id");
+    assert!(
+        dup_err
+            .to_string()
+            .contains("sso_connections_provider_conn_id_idx")
+    );
+
+    // 5. enqueue_run_summary_memory_job_if_enabled_tx respects memory.enabled consent.
+    let mem_run_id = Uuid::new_v4().to_string();
+    let mut tx2 = pool.begin().await.unwrap();
+    let inserted_off = janusly_db::background_loops::enqueue_run_summary_memory_job_if_enabled_tx(
+        &mut tx2,
+        &org_id,
+        &mem_run_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(inserted_off, 0);
+    sqlx::query(
+        "INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type, updated_at) \
+         VALUES ($1, $2, 'memory.enabled', 'true'::jsonb, 'ai', 'memory', 'boolean', now())",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&org_id)
+    .execute(&mut *tx2)
+    .await
+    .unwrap();
+    let inserted_on = janusly_db::background_loops::enqueue_run_summary_memory_job_if_enabled_tx(
+        &mut tx2,
+        &org_id,
+        &mem_run_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(inserted_on, 1);
+    tx2.commit().await.unwrap();
+
+    // 6. for_each loop persists run_loop_items, loop_item_count, and loop_config_digest.
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let loop_org = format!("org-loop-ckpt-{}", Uuid::new_v4());
+    let loop_wf_json = json!({
+        "dslVersion": "1.0",
+        "id": format!("wf-loop-ckpt-{}", Uuid::new_v4()),
+        "name": "Loop Checkpoint WF",
+        "nodes": [
+            {
+                "id": "batch",
+                "type": "loop",
+                "config": {
+                    "mode": "for_each",
+                    "items": ["alpha", "beta"],
+                    "tool": "text.uppercase",
+                    "input": { "value": "{{item}}" }
+                }
+            }
+        ],
+        "edges": []
+    });
+    let loop_wf = parse_workflow(&serde_json::to_vec(&loop_wf_json).unwrap()).unwrap();
+    let loop_run_id = start_run(
+        &pool,
+        RawStartInput {
+            org_id: &loop_org,
+            workflow: &loop_wf,
+            workflow_version_id: "",
+            input: Some(json!({})),
+            created_by: "test-user",
+            started_by: "test-user",
+            service_principal: "",
+            replay_mode: "",
+            trigger_event_id: "",
+            idempotency_key: "",
+            idempotency_request_hash: "",
+            idempotency_actor: "",
+            workflow_rollout_id: "",
+            workflow_rollout_variant: "",
+            source_trigger_event_id: "",
+            rerun: None,
+            draft_test: None,
+        },
+    )
+    .await
+    .expect("start for_each run");
+
+    let engine = DagEngine::new(
+        pool.clone(),
+        None,
+        SigningKeyRing::load(|_| None).expect("dev ring"),
+    );
+    run_until_settled(&engine, 20).await;
+
+    let (item_count, digest): (Option<i32>, Option<String>) = sqlx::query_as(
+        "SELECT loop_item_count, loop_config_digest FROM run_nodes WHERE run_id = $1 AND node_id = 'batch'",
+    )
+    .bind(&loop_run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(item_count, Some(2));
+    assert!(digest.as_deref().is_some_and(|d| !d.is_empty()));
+
+    let loop_items =
+        janusly_db::dag_worker::list_run_loop_items(&pool, &loop_org, &loop_run_id, "batch")
+            .await
+            .unwrap();
+    assert_eq!(loop_items.len(), 2);
+    assert!(loop_items.iter().all(|r| r.status == "succeeded"));
 }

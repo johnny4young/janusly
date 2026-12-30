@@ -5,22 +5,20 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration, Utc};
 use janusly_core::rbac::{
-    actor_kind_of, Role, ACTOR_AGENT, ACTOR_AI, ACTOR_PERSON, JANUSLY_AI_ACTOR_ID, JANUSLY_AI_NAME,
+    ACTOR_AGENT, ACTOR_AI, ACTOR_PERSON, JANUSLY_AI_ACTOR_ID, JANUSLY_AI_NAME, Role, actor_kind_of,
 };
 use janusly_core::wire::{
-    escape_like_pattern, format_millis_utc, parse_events_cursor, parse_text_search_query,
-    raw_or_null, BEFORE_ID_SENTINEL,
+    BEFORE_ID_SENTINEL, escape_like_pattern, format_millis_utc, parse_events_cursor,
+    parse_text_search_query, raw_or_null,
 };
 use janusly_db::auth as db_auth;
-use janusly_db::workflows::{
-    self as db_wf, ListWorkflowsParams, WorkflowRow, WorkflowVersionRow,
-};
+use janusly_db::workflows::{self as db_wf, ListWorkflowsParams, WorkflowRow, WorkflowVersionRow};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -100,7 +98,16 @@ pub async fn list_workflows_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WORKFLOWS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        WORKFLOWS_READ_GATE,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -114,7 +121,16 @@ pub async fn list_workflows_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WORKFLOWS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        WORKFLOWS_READ_GATE,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -128,7 +144,16 @@ pub async fn latest_workflow_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WORKFLOWS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        WORKFLOWS_READ_GATE,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -142,7 +167,16 @@ pub async fn latest_workflow_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WORKFLOWS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        WORKFLOWS_READ_GATE,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -156,7 +190,16 @@ pub async fn list_versions_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WORKFLOWS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        WORKFLOWS_READ_GATE,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -170,7 +213,16 @@ pub async fn list_versions_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WORKFLOWS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        WORKFLOWS_READ_GATE,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -185,7 +237,16 @@ pub async fn get_version_snapshot_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WORKFLOWS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        WORKFLOWS_READ_GATE,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -556,10 +617,7 @@ fn build_actor_view(
             }
         }
         ACTOR_PERSON => {
-            let name = member_emails
-                .get(id)
-                .filter(|s| !s.is_empty())
-                .cloned();
+            let name = member_emails.get(id).filter(|s| !s.is_empty()).cloned();
             ActorView {
                 id: Some(id.to_owned()),
                 kind,

@@ -5,16 +5,16 @@ use chrono::{DateTime, Utc};
 use rand::RngCore;
 use regex::Regex;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::ai::REDACTED_PLACEHOLDER;
 use crate::grammar::is_sensitive_key;
 use crate::orgconfig::contains_guidance_secret;
-use crate::signature::{normalize_json, SignatureContext};
+use crate::signature::{SignatureContext, normalize_json};
 use crate::tools::{has_builtin_tool, is_external_tool, is_write_side_tool};
 use crate::workflow::{
-    canonical_workflow_document, is_sensitive_action, parse_workflow, InputSchema, Node, Workflow,
+    InputSchema, Node, Workflow, canonical_workflow_document, is_sensitive_action, parse_workflow,
 };
 use crate::workflow_validate::validate_workflow_stored;
 
@@ -40,11 +40,7 @@ pub const WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER: &str = "paused_circuit_breaker
 pub const WORKFLOW_STATUS_PAUSED_UPSTREAM: &str = "paused_upstream_degraded";
 
 pub fn run_event_actor_id(id: &str) -> &str {
-    if id.is_empty() {
-        ENGINE_ACTOR_ID
-    } else {
-        id
-    }
+    if id.is_empty() { ENGINE_ACTOR_ID } else { id }
 }
 
 /// Generates an RFC 9562 UUIDv7 so same-millisecond run_events sort in
@@ -171,7 +167,11 @@ fn json_values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(na), Value::Number(nb)) => na.as_f64() == nb.as_f64(),
         (Value::Array(la), Value::Array(lb)) => {
-            la.len() == lb.len() && la.iter().zip(lb.iter()).all(|(x, y)| json_values_equal(x, y))
+            la.len() == lb.len()
+                && la
+                    .iter()
+                    .zip(lb.iter())
+                    .all(|(x, y)| json_values_equal(x, y))
         }
         (Value::Object(ma), Value::Object(mb)) => {
             ma.len() == mb.len()
@@ -201,7 +201,9 @@ fn walk_input(schema: &InputSchema, value: &Value, path: &str, errs: &mut Vec<St
     {
         let allowed_json = serde_json::to_string(&schema.enum_values).unwrap_or_default();
         let value_json = serde_json::to_string(value).unwrap_or_default();
-        errs.push(format!("{path} must be one of {allowed_json}, got {value_json}"));
+        errs.push(format!(
+            "{path} must be one of {allowed_json}, got {value_json}"
+        ));
     }
 
     if schema.schema_type == "object"
@@ -360,16 +362,23 @@ pub fn consumes_human_decision(node_type: &str) -> bool {
 }
 
 pub fn draft_pin_allowed(node_type: &str) -> bool {
-    !matches!(node_type, "approval" | "human_form" | "router" | "router_llm")
+    !matches!(
+        node_type,
+        "approval" | "human_form" | "router" | "router_llm"
+    )
 }
 
 pub fn collect_relatives(wf: &Workflow, node_id: &str, ancestors: bool) -> HashSet<String> {
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in &wf.edges {
         if ancestors {
-            adj.entry(edge.to.as_str()).or_default().push(edge.from.as_str());
+            adj.entry(edge.to.as_str())
+                .or_default()
+                .push(edge.from.as_str());
         } else {
-            adj.entry(edge.from.as_str()).or_default().push(edge.to.as_str());
+            adj.entry(edge.from.as_str())
+                .or_default()
+                .push(edge.to.as_str());
         }
     }
     let mut seen = HashSet::new();
@@ -519,7 +528,9 @@ pub fn node_may_have_effect(node: &Node) -> bool {
             .config
             .get("tool")
             .and_then(Value::as_str)
-            .is_some_and(|name| !name.is_empty() && (!has_builtin_tool(name) || is_write_side_tool(name))),
+            .is_some_and(|name| {
+                !name.is_empty() && (!has_builtin_tool(name) || is_write_side_tool(name))
+            }),
         "loop" => {
             node.config.get("mode").and_then(Value::as_str) == Some("for_each")
                 && node
@@ -922,9 +933,15 @@ pub struct LoopReplayConfirmationError {
 impl LoopReplayConfirmationError {
     pub fn message(&self) -> &'static str {
         match self.reason {
-            "both" => "for_each replay requires confirming both changed loop inputs and retrying items with unknown write outcomes",
-            "unknown_items" => "for_each replay requires confirming retry of items with unknown write outcomes",
-            _ => "for_each replay requires confirming changed loop inputs over previously succeeded items",
+            "both" => {
+                "for_each replay requires confirming both changed loop inputs and retrying items with unknown write outcomes"
+            }
+            "unknown_items" => {
+                "for_each replay requires confirming retry of items with unknown write outcomes"
+            }
+            _ => {
+                "for_each replay requires confirming changed loop inputs over previously succeeded items"
+            }
         }
     }
 }
@@ -1066,7 +1083,10 @@ fn healing_string_list(value: &Value) -> Option<Vec<Value>> {
     Some(out)
 }
 
-pub fn project_healing_patch(node: &Node, patch: &Map<String, Value>) -> Option<Map<String, Value>> {
+pub fn project_healing_patch(
+    node: &Node,
+    patch: &Map<String, Value>,
+) -> Option<Map<String, Value>> {
     if !auto_healing_node_eligible(node) || patch.is_empty() {
         return None;
     }

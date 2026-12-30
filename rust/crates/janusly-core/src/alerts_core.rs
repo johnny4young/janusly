@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use chrono::{DateTime, Datelike, NaiveTime, Timelike, Utc};
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::grammar::matches_glob;
@@ -232,7 +232,8 @@ pub fn build_slack_alert_payload(
         "approval.stalled" => {
             let run_id = payload_text(payload, "runId");
             let node_id = payload_text(payload, "nodeId");
-            let mut lines = vec!["A workflow approval step is waiting for a human decision.".to_owned()];
+            let mut lines =
+                vec!["A workflow approval step is waiting for a human decision.".to_owned()];
             let step_title = payload_text(payload, "title");
             if !step_title.is_empty() {
                 lines.push(format!("*Step:* {}", slack_escape(&step_title)));
@@ -279,7 +280,11 @@ pub fn build_slack_alert_payload(
                     ));
                 }
             }
-            (format!("{prefix} · Approval needed"), lines.join("\n"), actions)
+            (
+                format!("{prefix} · Approval needed"),
+                lines.join("\n"),
+                actions,
+            )
         }
         "tool_approval.requested" => {
             let approval_id = payload_text(payload, "approvalId");
@@ -315,13 +320,18 @@ pub fn build_slack_alert_payload(
                     ));
                 }
             }
-            (format!("{prefix} · Tool approval"), lines.join("\n"), actions)
+            (
+                format!("{prefix} · Tool approval"),
+                lines.join("\n"),
+                actions,
+            )
         }
         "agent_gate.opened" => {
             let gate_id = payload_text(payload, "gateId");
             let tool = payload_text(payload, "tool");
             let session_id = payload_text(payload, "sessionId");
-            let mut lines = vec!["An external coding agent is paused on a gated tool call.".to_owned()];
+            let mut lines =
+                vec!["An external coding agent is paused on a gated tool call.".to_owned()];
             if payload.get("escalated").and_then(Value::as_bool) == Some(true) {
                 lines.push("Nobody answered in time; escalated.".to_owned());
             }
@@ -389,7 +399,11 @@ pub fn build_slack_alert_payload(
                     "danger",
                 ));
             }
-            (format!("{prefix} · Publish request"), lines.join("\n"), actions)
+            (
+                format!("{prefix} · Publish request"),
+                lines.join("\n"),
+                actions,
+            )
         }
         "recovery_item.created" => {
             let item_id = payload_text(payload, "recoveryItemId");
@@ -417,7 +431,11 @@ pub fn build_slack_alert_payload(
                     "",
                 ));
             }
-            (format!("{prefix} · Recovery alert"), lines.join("\n"), actions)
+            (
+                format!("{prefix} · Recovery alert"),
+                lines.join("\n"),
+                actions,
+            )
         }
         _ => {
             let mut lines = vec![format!("*Trigger:* {}", slack_code(trigger))];
@@ -627,7 +645,12 @@ pub fn render_markdown_pdf(markdown: &str) -> Vec<u8> {
             });
             list_index = 0;
         } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            push(&mut lines, format!("-  {}", strip_inline_md(rest)), "F1", 11.0);
+            push(
+                &mut lines,
+                format!("-  {}", strip_inline_md(rest)),
+                "F1",
+                11.0,
+            );
         } else if PDF_NUMBERED_LIST_RE.is_match(line) {
             list_index += 1;
             let rest = PDF_NUMBERED_LIST_RE.replace(line, "");
@@ -771,7 +794,9 @@ fn build_pdf_bytes(lines: &[PdfLine]) -> Vec<u8> {
     }
 
     let xref_offset = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+    );
     for off in &offsets {
         out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
     }
@@ -815,10 +840,16 @@ pub fn redact_db_error(err: &str) -> String {
     scrub_secret_shapes(&no_urls)
 }
 
-pub fn validate_customer_sql(sql: &str, write_allowed: bool, param_count: usize) -> Result<(), String> {
+pub fn validate_customer_sql(
+    sql: &str,
+    write_allowed: bool,
+    param_count: usize,
+) -> Result<(), String> {
     let trimmed = sql.trim();
     if trimmed.is_empty() || trimmed.len() > DB_SQL_TEXT_MAX {
-        return Err(format!("sql must be non-empty and at most {DB_SQL_TEXT_MAX} bytes"));
+        return Err(format!(
+            "sql must be non-empty and at most {DB_SQL_TEXT_MAX} bytes"
+        ));
     }
     if trimmed.contains(';') {
         return Err("sql must be a single statement without semicolons".to_owned());
@@ -837,14 +868,18 @@ pub fn validate_customer_sql(sql: &str, write_allowed: bool, param_count: usize)
         .to_ascii_lowercase();
     if write_allowed {
         if !matches!(verb.as_str(), "insert" | "update" | "delete" | "with") {
-            return Err("db.query.write only accepts INSERT, UPDATE, DELETE, or WITH statements".to_owned());
+            return Err(
+                "db.query.write only accepts INSERT, UPDATE, DELETE, or WITH statements".to_owned(),
+            );
         }
     } else {
         if !matches!(verb.as_str(), "select" | "with" | "values") {
             return Err("db.query.read only accepts SELECT, WITH, or VALUES statements".to_owned());
         }
         if DB_CTE_WRITE_RE.is_match(&code) {
-            return Err("db.query.read cannot contain write verbs (INSERT/UPDATE/DELETE/MERGE)".to_owned());
+            return Err(
+                "db.query.read cannot contain write verbs (INSERT/UPDATE/DELETE/MERGE)".to_owned(),
+            );
         }
     }
     // Allow `ON CONFLICT (...) DO NOTHING / DO UPDATE` while rejecting standalone `DO` blocks.
@@ -906,7 +941,13 @@ pub fn evaluate_pagerduty_policy(input: &Map<String, Value>) -> Result<Value, St
         .get("actionableEventTypes")
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_else(|| vec!["incident.triggered", "incident.escalated", "incident.reassigned"]);
+        .unwrap_or_else(|| {
+            vec![
+                "incident.triggered",
+                "incident.escalated",
+                "incident.reassigned",
+            ]
+        });
 
     let mut reasons: Vec<String> = Vec::new();
     if !actionable_types.contains(&event_type) {
@@ -936,7 +977,10 @@ pub fn evaluate_pagerduty_policy(input: &Map<String, Value>) -> Result<Value, St
     if let Some(urgencies) = input.get("urgencies").and_then(Value::as_array)
         && !urgencies.is_empty()
     {
-        let urg = incident.get("urgency").and_then(Value::as_str).unwrap_or("");
+        let urg = incident
+            .get("urgency")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if !urgencies.iter().filter_map(Value::as_str).any(|u| u == urg) {
             reasons.push("incident urgency not in policy urgencies".to_owned());
         }
@@ -967,10 +1011,11 @@ pub fn evaluate_pagerduty_policy(input: &Map<String, Value>) -> Result<Value, St
             let Some(obj) = slot.as_object() else {
                 return false;
             };
-            let days_match = obj
-                .get("days")
-                .and_then(Value::as_array)
-                .is_some_and(|ds| ds.iter().filter_map(Value::as_u64).any(|d| d as u32 == day_num));
+            let days_match = obj.get("days").and_then(Value::as_array).is_some_and(|ds| {
+                ds.iter()
+                    .filter_map(Value::as_u64)
+                    .any(|d| d as u32 == day_num)
+            });
             let start = obj
                 .get("start")
                 .and_then(Value::as_str)
@@ -1005,7 +1050,14 @@ pub fn evaluate_pagerduty_policy(input: &Map<String, Value>) -> Result<Value, St
     let _ = evaluated_at.hour();
     let mut out = BTreeMap::new();
     out.insert("shouldAct".to_owned(), json!(should_act));
-    out.insert("action".to_owned(), json!(if should_act { "acknowledge_and_snooze" } else { "ignore" }));
+    out.insert(
+        "action".to_owned(),
+        json!(if should_act {
+            "acknowledge_and_snooze"
+        } else {
+            "ignore"
+        }),
+    );
     out.insert("reasons".to_owned(), json!(reasons));
     out.insert("snoozeSeconds".to_owned(), json!(snooze_seconds));
     out.insert(
@@ -1030,10 +1082,14 @@ pub fn verify_pagerduty_outcome(input: &Map<String, Value>) -> Result<Value, Str
     let ack_ok = status == "acknowledged";
     let mut problems = Vec::new();
     if !id_ok {
-        problems.push(format!("incident id mismatch: got {actual_id}, expected {expected_id}"));
+        problems.push(format!(
+            "incident id mismatch: got {actual_id}, expected {expected_id}"
+        ));
     }
     if !ack_ok {
-        problems.push(format!("incident status is {status}, expected acknowledged"));
+        problems.push(format!(
+            "incident status is {status}, expected acknowledged"
+        ));
     }
     Ok(json!({
         "verified": problems.is_empty(),
@@ -1065,7 +1121,11 @@ mod tests {
             "errorSignature": "HTTP timeout calling downstream"
         }))
         .unwrap();
-        assert!(!alert_policy_matches("dlq.entry_created", &params, &wrong_wf));
+        assert!(!alert_policy_matches(
+            "dlq.entry_created",
+            &params,
+            &wrong_wf
+        ));
     }
 
     #[test]
@@ -1091,9 +1151,12 @@ mod tests {
     fn pdf_writer_produces_valid_pdf14_header_and_substitutes_variables() {
         let mut vars = HashMap::new();
         vars.insert("name".to_owned(), "Janusly".to_owned());
-        let expanded =
-            substitute_pdf_variables_bounded("# Report for {{name}}\n\nHello **world**", &vars, 1024)
-                .unwrap();
+        let expanded = substitute_pdf_variables_bounded(
+            "# Report for {{name}}\n\nHello **world**",
+            &vars,
+            1024,
+        )
+        .unwrap();
         assert!(expanded.contains("Report for Janusly"));
         let bytes = render_markdown_pdf(&expanded);
         assert!(bytes.starts_with(b"%PDF-1.4\n"));
@@ -1102,10 +1165,26 @@ mod tests {
 
     #[test]
     fn customer_sql_validator_enforces_read_only_and_placeholders() {
-        assert!(validate_customer_sql("SELECT id, name FROM users WHERE id = $1", false, 1).is_ok());
+        assert!(
+            validate_customer_sql("SELECT id, name FROM users WHERE id = $1", false, 1).is_ok()
+        );
         assert!(validate_customer_sql("SELECT 1; DROP TABLE users", false, 0).is_err());
-        assert!(validate_customer_sql("WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x", false, 0).is_err());
-        assert!(validate_customer_sql("INSERT INTO logs (msg) VALUES ($1) ON CONFLICT (id) DO NOTHING", true, 1).is_ok());
+        assert!(
+            validate_customer_sql(
+                "WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x",
+                false,
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            validate_customer_sql(
+                "INSERT INTO logs (msg) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+                true,
+                1
+            )
+            .is_ok()
+        );
         assert!(validate_customer_sql("SELECT * FROM users WHERE id = $1", false, 0).is_err());
     }
 }

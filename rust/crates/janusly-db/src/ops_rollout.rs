@@ -1,10 +1,10 @@
 use chrono::{DateTime, Utc};
-use serde_json::value::RawValue;
 use serde_json::json;
+use serde_json::value::RawValue;
 use sqlx::types::Json;
 use sqlx::{FromRow, PgPool};
 
-use crate::credentials::{insert_audit_log_row_tx, NewAuditLog};
+use crate::credentials::{NewAuditLog, insert_audit_log_row_tx};
 
 /* ---------------------------- Rollout Rows -------------------------------- */
 
@@ -305,7 +305,11 @@ pub async fn repair_workflow_rollout_outcomes<F>(
 where
     F: FnMut() -> String,
 {
-    let capped = if limit <= 0 || limit > 500 { 500 } else { limit };
+    let capped = if limit <= 0 || limit > 500 {
+        500
+    } else {
+        limit
+    };
     let Ok(run_ids) = sqlx::query_scalar::<_, String>(
         r#"
         SELECT r.id FROM runs r

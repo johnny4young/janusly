@@ -4,7 +4,7 @@ use serde_json::value::RawValue;
 use sqlx::types::Json;
 use sqlx::{FromRow, PgPool};
 
-use crate::credentials::{insert_audit_log_row_tx, NewAuditLog};
+use crate::credentials::{NewAuditLog, insert_audit_log_row_tx};
 use crate::ops_rollout::WorkflowRecoveryQualificationRow;
 use crate::recovery_extra::RecoveryPlaybookRow;
 

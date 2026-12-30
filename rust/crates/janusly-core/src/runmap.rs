@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::wire::format_rfc3339_nano;
 
@@ -77,11 +77,7 @@ pub fn run_event_actor_kind_of(id: &str) -> &'static str {
 }
 
 pub fn run_event_actor_id(id: &str) -> &str {
-    if id.is_empty() {
-        ENGINE_ACTOR_ID
-    } else {
-        id
-    }
+    if id.is_empty() { ENGINE_ACTOR_ID } else { id }
 }
 
 pub fn public_run_event_actor_id(id: &str) -> &str {
@@ -195,7 +191,9 @@ pub fn holds_write_lease(node_type: &str, config: Option<&Map<String, Value>>) -
             let Some(tool) = config.and_then(|c| c.get("tool")).and_then(Value::as_str) else {
                 return false;
             };
-            let input = config.and_then(|c| c.get("input")).and_then(Value::as_object);
+            let input = config
+                .and_then(|c| c.get("input"))
+                .and_then(Value::as_object);
             tool_call_write_side(tool, input)
         }
         "mcp_tool" => true,
@@ -294,10 +292,7 @@ pub fn form_resumable(kind: &str, waiting: &Map<String, Value>, now: DateTime<Ut
     if kind != "human_form" {
         return true;
     }
-    let Some(raw) = waiting
-        .get("resumeTokenExpiresAt")
-        .and_then(Value::as_str)
-    else {
+    let Some(raw) = waiting.get("resumeTokenExpiresAt").and_then(Value::as_str) else {
         return false;
     };
     DateTime::parse_from_rfc3339(raw)
@@ -507,7 +502,11 @@ pub fn excluded_for_policy(
     out
 }
 
-pub fn lane_step(event_type: &str, created_at: Option<DateTime<Utc>>, payload_raw: Option<&str>) -> Value {
+pub fn lane_step(
+    event_type: &str,
+    created_at: Option<DateTime<Utc>>,
+    payload_raw: Option<&str>,
+) -> Value {
     let mut step = Map::new();
     step.insert(
         "at".to_owned(),
@@ -561,7 +560,10 @@ mod tests {
         assert_eq!(actor_kind_of(""), ACTOR_SYSTEM);
         assert_eq!(actor_kind_of("user-1"), ACTOR_PERSON);
         assert_eq!(run_event_actor_kind_of("agent-step:n1"), ACTOR_AGENT_STEP);
-        assert_eq!(public_run_event_actor_id("service-token:xyz"), "service-token");
+        assert_eq!(
+            public_run_event_actor_id("service-token:xyz"),
+            "service-token"
+        );
         assert_eq!(run_event_actor_id(""), ENGINE_ACTOR_ID);
     }
 

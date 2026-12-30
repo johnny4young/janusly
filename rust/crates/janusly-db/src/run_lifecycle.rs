@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use serde_json::value::RawValue;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgPool};
 
@@ -1014,12 +1014,10 @@ pub async fn list_run_node_statuses_tx(
     conn: &mut PgConnection,
     run_id: &str,
 ) -> Result<Vec<RunNodeStatusRow>, sqlx::Error> {
-    sqlx::query_as::<_, RunNodeStatusRow>(
-        "SELECT node_id, status FROM run_nodes WHERE run_id = $1",
-    )
-    .bind(run_id)
-    .fetch_all(conn)
-    .await
+    sqlx::query_as::<_, RunNodeStatusRow>("SELECT node_id, status FROM run_nodes WHERE run_id = $1")
+        .bind(run_id)
+        .fetch_all(conn)
+        .await
 }
 
 pub async fn mark_waiting_node_succeeded_tx(
@@ -1526,7 +1524,10 @@ pub async fn update_run_workflow_snapshot_tx(
     Ok(())
 }
 
-pub async fn revive_failed_run_tx(conn: &mut PgConnection, run_id: &str) -> Result<u64, sqlx::Error> {
+pub async fn revive_failed_run_tx(
+    conn: &mut PgConnection,
+    run_id: &str,
+) -> Result<u64, sqlx::Error> {
     let res = sqlx::query("UPDATE runs SET status = 'running' WHERE id = $1 AND status = 'failed'")
         .bind(run_id)
         .execute(conn)

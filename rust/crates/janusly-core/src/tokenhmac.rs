@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac};
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -81,7 +81,9 @@ impl SigningKeyRing {
 
     pub fn from_keys(keys: Vec<String>) -> Result<Self, TokenHmacError> {
         if keys.is_empty() {
-            return Err(TokenHmacError::Config("at least one signing key is required".to_owned()));
+            return Err(TokenHmacError::Config(
+                "at least one signing key is required".to_owned(),
+            ));
         }
         Ok(Self { keys })
     }
@@ -207,7 +209,9 @@ impl SigningKeyRing {
     ) -> Result<String, TokenHmacError> {
         if !(RESUME_TOKEN_MIN_TTL_SECONDS..=RESUME_TOKEN_DEFAULT_TTL_SECONDS).contains(&ttl_seconds)
         {
-            return Err(TokenHmacError::Config("Invalid resume token TTL".to_owned()));
+            return Err(TokenHmacError::Config(
+                "Invalid resume token TTL".to_owned(),
+            ));
         }
         let payload = ResumeTokenPayload {
             org_id: binding.org_id.to_owned(),
@@ -304,11 +308,8 @@ mod tests {
             .unwrap();
         assert!(token.starts_with("v1."));
 
-        let rotated_ring = SigningKeyRing::from_keys(vec![
-            "secret-b".to_owned(),
-            "secret-a".to_owned(),
-        ])
-        .unwrap();
+        let rotated_ring =
+            SigningKeyRing::from_keys(vec!["secret-b".to_owned(), "secret-a".to_owned()]).unwrap();
         let decoded: Sample = rotated_ring.verify_json(&token).unwrap();
         assert_eq!(
             decoded,
@@ -332,17 +333,18 @@ mod tests {
         };
 
         assert!(SigningKeyRing::load(map(&[("JANUSLY_ENV", "production")])).is_err());
-        assert!(SigningKeyRing::load(map(&[
-            ("JANUSLY_ENV", "production"),
-            ("JANUSLY_RESUME_TOKEN_SECRET", "prod-secret"),
-            ("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "true"),
-        ]))
-        .is_err());
-        assert!(SigningKeyRing::load(map(&[(
-            "JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS",
-            "old-only"
-        )]))
-        .is_err());
+        assert!(
+            SigningKeyRing::load(map(&[
+                ("JANUSLY_ENV", "production"),
+                ("JANUSLY_RESUME_TOKEN_SECRET", "prod-secret"),
+                ("JANUSLY_ALLOW_DEV_SIGNING_SECRET", "true"),
+            ]))
+            .is_err()
+        );
+        assert!(
+            SigningKeyRing::load(map(&[("JANUSLY_RESUME_TOKEN_SECRET_PREVIOUS", "old-only")]))
+                .is_err()
+        );
     }
 
     #[test]
@@ -358,8 +360,8 @@ mod tests {
         let tok = ring.sign_resume_token(binding, 3600, now).unwrap();
         assert!(ring.verify_resume_token(&tok, binding, now + 3599).is_ok());
         assert!(ring.verify_resume_token(&tok, binding, now + 3600).is_err());
-        assert!(ring
-            .verify_resume_token(
+        assert!(
+            ring.verify_resume_token(
                 &tok,
                 ResumeTokenBinding {
                     node_id: "other",
@@ -367,7 +369,8 @@ mod tests {
                 },
                 now + 10,
             )
-            .is_err());
+            .is_err()
+        );
 
         // Legacy token without expiresAt stays valid at exactly 7 days, invalid 1s later.
         let legacy = ring
@@ -380,11 +383,13 @@ mod tests {
                 expires_at: 0,
             })
             .unwrap();
-        assert!(ring
-            .verify_resume_token(&legacy, binding, now + RESUME_TOKEN_DEFAULT_TTL_SECONDS)
-            .is_ok());
-        assert!(ring
-            .verify_resume_token(&legacy, binding, now + RESUME_TOKEN_DEFAULT_TTL_SECONDS + 1)
-            .is_err());
+        assert!(
+            ring.verify_resume_token(&legacy, binding, now + RESUME_TOKEN_DEFAULT_TTL_SECONDS)
+                .is_ok()
+        );
+        assert!(
+            ring.verify_resume_token(&legacy, binding, now + RESUME_TOKEN_DEFAULT_TTL_SECONDS + 1)
+                .is_err()
+        );
     }
 }

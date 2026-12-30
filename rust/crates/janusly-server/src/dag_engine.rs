@@ -7,31 +7,29 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::Method;
 use janusly_core::ai::safe_persist_payload;
 use janusly_core::dag_exec::{
-    deps_doomed, deps_satisfied, execute_approval_config, execute_human_form_config,
-    execute_pure_builtin_tool, execute_router_deterministic, execute_wait_until_config,
-    format_millis_z, is_open_node_status, mask_persistence_only_refs,
-    materialize_approval_waiting_metadata, node_failure_handled, parse_retry_policy,
-    redact_values, render_template_with_redactions, resolve_join_sources,
-    resolve_parallel_fork_branches, retry_delay_ms, should_retry, template_spans, ExecError,
-    RouterPlan, WaitingSignal,
+    ExecError, RouterPlan, WaitingSignal, deps_doomed, deps_satisfied, execute_approval_config,
+    execute_human_form_config, execute_pure_builtin_tool, execute_router_deterministic,
+    execute_wait_until_config, format_millis_z, is_open_node_status, mask_persistence_only_refs,
+    materialize_approval_waiting_metadata, node_failure_handled, parse_retry_policy, redact_values,
+    render_template_with_redactions, resolve_join_sources, resolve_parallel_fork_branches,
+    retry_delay_ms, should_retry, template_spans,
 };
-use janusly_core::grammar::{
-    evaluate_expression, validate_stored_expression, Scope,
-};
+use janusly_core::grammar::{Scope, evaluate_expression, validate_stored_expression};
 use janusly_core::hookwire::env_ref_allowed;
 use janusly_core::orgconfig::{
-    get_definition, parse_tool_approval_policy, resolve_one, TOOL_APPROVAL_POLICY_KEY,
+    TOOL_APPROVAL_POLICY_KEY, get_definition, parse_tool_approval_policy, resolve_one,
 };
+use janusly_core::runstart::loop_config_digest;
 use janusly_core::semantic_recovery::{evaluate_semantic_outcome, stable_semantic_id};
 use janusly_core::signature::normalize as normalize_error_value;
 use janusly_core::ssrf::host_allowed;
 use janusly_core::tokenhmac::{
-    ResumeTokenBinding, SigningKeyRing, RESUME_TOKEN_DEFAULT_TTL_SECONDS,
-    RESUME_TOKEN_MIN_TTL_SECONDS,
+    RESUME_TOKEN_DEFAULT_TTL_SECONDS, RESUME_TOKEN_MIN_TTL_SECONDS, ResumeTokenBinding,
+    SigningKeyRing,
 };
-use janusly_core::tool_validation::{validate_tool_input, InputValidationOptions};
+use janusly_core::tool_validation::{InputValidationOptions, validate_tool_input};
 use janusly_core::wire::format_rfc3339_nano;
-use janusly_core::workflow::{parse_workflow, Node, Workflow};
+use janusly_core::workflow::{Node, Workflow, parse_workflow};
 use janusly_db::dag_worker::{self as db_dw, ClaimedNodeRow, RunNodeContextRow};
 use janusly_db::engine_extras as db_ex;
 use janusly_db::mcp_server as db_mcp;
@@ -40,28 +38,28 @@ use janusly_db::run_lifecycle::{self as db_rl, NewRunEventRow};
 use janusly_db::trigger_ingest as db_ti;
 use janusly_db::workflow_meta as db_meta;
 use rand::Rng;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::postgres::PgListener;
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::ai_executors::{
-    execute_agent_loop, execute_ai_node, execute_multi_agent_node, execute_router_llm_node,
-    AgentWriteBudget,
+    AgentWriteBudget, execute_agent_loop, execute_ai_node, execute_multi_agent_node,
+    execute_router_llm_node,
 };
 use crate::alerts::{dispatch_alert, maybe_trip_circuit_breaker};
 use crate::extended_tools::{execute_extended_tool, is_extended_tool, is_write_side_tool};
 use crate::integration_tools::execute_integration_tool;
-use crate::mcp_client::{execute_mcp_tool, McpToolCall};
-use crate::outbound_http::{fetch_http_target, FetchOptions};
+use crate::mcp_client::{McpToolCall, execute_mcp_tool};
+use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::routes::credentials::resolve_credential_secret_ref;
-use crate::routes::org_catalog::{lookup_coalesce, LookupError};
+use crate::routes::org_catalog::{LookupError, lookup_coalesce};
 use crate::run_engine::{
     deliver_parent_notifications, flip_run_terminal_tx, resolve_workflow_rollout_assignment,
 };
 use crate::semantic_recovery_engine::record_recovery_impact_tx;
-use crate::AppState;
 
 const ENGINE_ACTOR_ID: &str = "engine";
 const WAKE_CHANNEL: &str = "janusly_wake";
@@ -112,11 +110,8 @@ impl DagEngine {
         let concurrency = concurrency.max(1);
         let mut wake_txs = Vec::with_capacity(concurrency);
         let mut wake_rxs = Vec::with_capacity(concurrency);
-        let idle_flags: Arc<Vec<AtomicBool>> = Arc::new(
-            (0..concurrency)
-                .map(|_| AtomicBool::new(false))
-                .collect(),
-        );
+        let idle_flags: Arc<Vec<AtomicBool>> =
+            Arc::new((0..concurrency).map(|_| AtomicBool::new(false)).collect());
         for _ in 0..concurrency {
             let (tx, rx) = mpsc::channel::<()>(1);
             wake_txs.push(tx);
@@ -422,11 +417,7 @@ impl DagEngine {
             self.cancel_claim(&claim).await;
             return;
         }
-        let raw_input_json = run
-            .input_json
-            .as_ref()
-            .map(|j| j.0.get())
-            .unwrap_or("{}");
+        let raw_input_json = run.input_json.as_ref().map(|j| j.0.get()).unwrap_or("{}");
         let (wf, run_input) = match workflow_from_run_input(raw_input_json) {
             Ok(v) => v,
             Err(err) => {
@@ -440,7 +431,10 @@ impl DagEngine {
                 .fail_node(
                     &claim,
                     Some(&wf),
-                    &ExecError::plain(format!("node {} not in run workflow snapshot", claim.node_id)),
+                    &ExecError::plain(format!(
+                        "node {} not in run workflow snapshot",
+                        claim.node_id
+                    )),
                 )
                 .await;
             deliver_parent_notifications(&self.pool, &claim.run_id).await;
@@ -453,8 +447,13 @@ impl DagEngine {
         }
 
         let replay_mode = run.replay_mode.as_deref().unwrap_or("");
-        if let Some(stand_in) = draft_test_stand_in(replay_mode, raw_input_json, &node.id, &node.node_type) {
-            if let Err(err) = self.complete_node(&claim, &wf, &run_input, replay_mode, stand_in).await {
+        if let Some(stand_in) =
+            draft_test_stand_in(replay_mode, raw_input_json, &node.id, &node.node_type)
+        {
+            if let Err(err) = self
+                .complete_node(&claim, &wf, &run_input, replay_mode, stand_in)
+                .await
+            {
                 tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, error = %err, "complete stand-in node failed");
             }
             deliver_parent_notifications(&self.pool, &claim.run_id).await;
@@ -472,7 +471,9 @@ impl DagEngine {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                match db_dw::touch_run_node_heartbeat(&hb_pool, &hb_run_id, &hb_node_id, hb_gen).await {
+                match db_dw::touch_run_node_heartbeat(&hb_pool, &hb_run_id, &hb_node_id, hb_gen)
+                    .await
+                {
                     Ok(0) => {
                         let _ = claim_lost_tx.send(true);
                         return;
@@ -583,7 +584,10 @@ impl DagEngine {
 
         let mut raw_config = node.config.clone();
         let is_condition = node.node_type == "condition"
-            && raw_config.get("expression").and_then(Value::as_str).is_some();
+            && raw_config
+                .get("expression")
+                .and_then(Value::as_str)
+                .is_some();
         let condition_expr = if is_condition {
             let expr = raw_config
                 .get("expression")
@@ -594,7 +598,10 @@ impl DagEngine {
             if check.syntax_error() {
                 return Err(ExecError::plain(check.message));
             }
-            let spans: Vec<Value> = template_spans(&expr).into_iter().map(Value::String).collect();
+            let spans: Vec<Value> = template_spans(&expr)
+                .into_iter()
+                .map(Value::String)
+                .collect();
             raw_config.insert("expression".to_owned(), Value::Array(spans));
             Some(expr)
         } else {
@@ -664,11 +671,7 @@ impl DagEngine {
             }
         }
 
-        let mut rendered_config = render_out
-            .rendered
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+        let mut rendered_config = render_out.rendered.as_object().cloned().unwrap_or_default();
         let template_values = if let Some(expr) = condition_expr {
             let tv = rendered_config
                 .get("expression")
@@ -700,9 +703,10 @@ impl DagEngine {
 
         // Scrub resolved secret/env values from every output or error before persistence.
         match result {
-            Ok(NodeOutcome::Succeeded(val)) => {
-                Ok(NodeOutcome::Succeeded(redact_values(&val, &redacted_values)))
-            }
+            Ok(NodeOutcome::Succeeded(val)) => Ok(NodeOutcome::Succeeded(redact_values(
+                &val,
+                &redacted_values,
+            ))),
             Ok(other) => Ok(other),
             Err(mut err) => {
                 if let Value::String(s) =
@@ -735,7 +739,8 @@ impl DagEngine {
             "noop" => Ok(NodeOutcome::Succeeded(json!({}))),
             "transform" => {
                 let mapping = config.get("mapping").unwrap_or(&Value::Null);
-                let scope = json!({ "context": run_context, "inputs": Value::Object(config.clone()) });
+                let scope =
+                    json!({ "context": run_context, "inputs": Value::Object(config.clone()) });
                 let rendered = render_template_with_redactions(
                     mapping,
                     &scope,
@@ -777,7 +782,9 @@ impl DagEngine {
                         .unwrap_or(Value::Null);
                     branches.insert(label, out);
                 }
-                Ok(NodeOutcome::Succeeded(json!({ "branches": Value::Object(branches) })))
+                Ok(NodeOutcome::Succeeded(
+                    json!({ "branches": Value::Object(branches) }),
+                ))
             }
             "schedule" => {
                 let cron_expr = config
@@ -1294,36 +1301,33 @@ impl DagEngine {
             .get("requireApproval")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let org_requires = match db_org::get_org_config_value(
-            &self.pool,
-            &claim.org_id,
-            TOOL_APPROVAL_POLICY_KEY,
-        )
-        .await
-        {
-            Ok(None) => false,
-            Ok(Some(raw)) => {
-                let text = serde_json::from_str::<String>(raw.0.get()).map_err(|_| {
-                    ExecError::coded(
+        let org_requires =
+            match db_org::get_org_config_value(&self.pool, &claim.org_id, TOOL_APPROVAL_POLICY_KEY)
+                .await
+            {
+                Ok(None) => false,
+                Ok(Some(raw)) => {
+                    let text = serde_json::from_str::<String>(raw.0.get()).map_err(|_| {
+                        ExecError::coded(
+                            "TOOL_APPROVAL_POLICY_UNAVAILABLE",
+                            "tool approval policy is malformed and cannot be evaluated",
+                        )
+                    })?;
+                    let policy = parse_tool_approval_policy(&text).map_err(|_| {
+                        ExecError::coded(
+                            "TOOL_APPROVAL_POLICY_UNAVAILABLE",
+                            "tool approval policy is invalid and cannot be evaluated",
+                        )
+                    })?;
+                    policy.contains(tool_name)
+                }
+                Err(_) => {
+                    return Err(ExecError::coded(
                         "TOOL_APPROVAL_POLICY_UNAVAILABLE",
-                        "tool approval policy is malformed and cannot be evaluated",
-                    )
-                })?;
-                let policy = parse_tool_approval_policy(&text).map_err(|_| {
-                    ExecError::coded(
-                        "TOOL_APPROVAL_POLICY_UNAVAILABLE",
-                        "tool approval policy is invalid and cannot be evaluated",
-                    )
-                })?;
-                policy.contains(tool_name)
-            }
-            Err(_) => {
-                return Err(ExecError::coded(
-                    "TOOL_APPROVAL_POLICY_UNAVAILABLE",
-                    "tool approval policy is temporarily unavailable",
-                ));
-            }
-        };
+                        "tool approval policy is temporarily unavailable",
+                    ));
+                }
+            };
 
         if !dry_run
             && (explicit_require || org_requires)
@@ -1381,7 +1385,12 @@ impl DagEngine {
                 Ok(Some(row)) => {
                     cred_revs.insert(
                         name.to_owned(),
-                        json!([row.id, row.kind, row.secret_ref, format_rfc3339_nano(row.updated_at)]),
+                        json!([
+                            row.id,
+                            row.kind,
+                            row.secret_ref,
+                            format_rfc3339_nano(row.updated_at)
+                        ]),
                     );
                 }
                 Ok(None) => {
@@ -1400,36 +1409,37 @@ impl DagEngine {
             .signing_keys
             .digest("janusly.tool-approval.v1", &digest_input);
 
-        let mut live = match db_ex::get_live_tool_approval_tx(&mut tx, &claim.run_id, &claim.node_id)
-            .await
-            .map_err(|e| ExecError::plain(format!("read tool approval: {e}")))?
-        {
-            Some(row) => row,
-            None => {
-                let requesters = db_ex::list_tool_approval_requesters_tx(
-                    &mut tx,
-                    &claim.run_id,
-                    &claim.node_id,
-                    32,
-                )
+        let mut live =
+            match db_ex::get_live_tool_approval_tx(&mut tx, &claim.run_id, &claim.node_id)
                 .await
-                .map_err(|e| ExecError::plain(format!("list requesters: {e}")))?;
-                db_ex::insert_tool_approval_tx(
-                    &mut tx,
-                    &Uuid::new_v4().to_string(),
-                    &claim.org_id,
-                    &claim.run_id,
-                    &claim.node_id,
-                    tool_name,
-                    &params_val,
-                    &digest,
-                    &requesters,
-                    None,
-                )
-                .await
-                .map_err(|e| ExecError::plain(format!("insert tool approval: {e}")))?
-            }
-        };
+                .map_err(|e| ExecError::plain(format!("read tool approval: {e}")))?
+            {
+                Some(row) => row,
+                None => {
+                    let requesters = db_ex::list_tool_approval_requesters_tx(
+                        &mut tx,
+                        &claim.run_id,
+                        &claim.node_id,
+                        32,
+                    )
+                    .await
+                    .map_err(|e| ExecError::plain(format!("list requesters: {e}")))?;
+                    db_ex::insert_tool_approval_tx(
+                        &mut tx,
+                        &Uuid::new_v4().to_string(),
+                        &claim.org_id,
+                        &claim.run_id,
+                        &claim.node_id,
+                        tool_name,
+                        &params_val,
+                        &digest,
+                        &requesters,
+                        None,
+                    )
+                    .await
+                    .map_err(|e| ExecError::plain(format!("insert tool approval: {e}")))?
+                }
+            };
 
         if live.status == "pending" {
             let expired = db_ex::expire_tool_approval_tx(&mut tx, &live.id)
@@ -1480,16 +1490,16 @@ impl DagEngine {
         let in_time = db_ex::consume_tool_approval_tx(&mut tx, &live.id)
             .await
             .map_err(|e| ExecError::plain(format!("consume tool approval: {e}")))?
-            .ok_or_else(|| ExecError::plain(format!("tool approval {} was already spent", live.id)))?;
+            .ok_or_else(|| {
+                ExecError::plain(format!("tool approval {} was already spent", live.id))
+            })?;
         tx.commit()
             .await
             .map_err(|e| ExecError::plain(format!("commit consume tool approval: {e}")))?;
 
         if live.status == "denied" {
-            let mut err = ExecError::coded(
-                "TOOL_APPROVAL_DENIED",
-                "An approver denied this tool call",
-            );
+            let mut err =
+                ExecError::coded("TOOL_APPROVAL_DENIED", "An approver denied this tool call");
             err.name = "ToolApprovalError".to_owned();
             return Err(err);
         }
@@ -1530,7 +1540,10 @@ impl DagEngine {
         if tool_name == "catalog.lookup" {
             let type_slug = input.get("type").and_then(Value::as_str).unwrap_or("");
             let key = input.get("key").and_then(Value::as_str).unwrap_or("");
-            let fallback = input.get("fallbackKey").and_then(Value::as_str).unwrap_or("");
+            let fallback = input
+                .get("fallbackKey")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let path = input.get("path").and_then(Value::as_str).unwrap_or("");
             let mut keys = vec![key];
             if !fallback.is_empty() {
@@ -1686,10 +1699,7 @@ impl DagEngine {
                 ));
             }
         };
-        let mode = config
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("map");
+        let mode = config.get("mode").and_then(Value::as_str).unwrap_or("map");
         let max_items = config
             .get("maxItems")
             .and_then(Value::as_u64)
@@ -1802,6 +1812,120 @@ impl DagEngine {
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as usize;
                 let total = items.len();
+                let config_digest = loop_config_digest(config);
+                let execution_id = new_uuid_v7();
+
+                // Persist per-item loop checkpoints on live runs (dry_run writes 0 rows).
+                let mut existing_items: HashMap<i32, db_dw::RunLoopItemRow> = HashMap::new();
+                let mut confirm_changed_inputs = false;
+                if !dry_run {
+                    let mut tx =
+                        self.pool.begin().await.map_err(|e| {
+                            ExecError::plain(format!("begin loop checkpoint tx: {e}"))
+                        })?;
+                    let begin = db_dw::begin_run_loop_execution_tx(
+                        &mut tx,
+                        &claim.org_id,
+                        &claim.run_id,
+                        &claim.node_id,
+                        claim.queue_publication_generation,
+                        &execution_id,
+                        total as i32,
+                        &config_digest,
+                    )
+                    .await
+                    .map_err(|e| ExecError::plain(format!("begin loop execution: {e}")))?;
+                    let Some(flags) = begin else {
+                        return Err(ExecError::coded(
+                            janusly_core::dag_exec::LOOP_SUPERSEDED_CODE,
+                            "loop execution superseded by newer claim",
+                        ));
+                    };
+                    confirm_changed_inputs = flags.confirm_changed_inputs;
+                    let confirm_unknown_items = flags.confirm_unknown_items;
+                    db_dw::promote_in_flight_loop_items_to_unknown_tx(
+                        &mut tx,
+                        &claim.org_id,
+                        &claim.run_id,
+                        &claim.node_id,
+                        &execution_id,
+                    )
+                    .await
+                    .map_err(|e| ExecError::plain(format!("promote in-flight loop items: {e}")))?;
+                    tx.commit()
+                        .await
+                        .map_err(|e| ExecError::plain(format!("commit loop start: {e}")))?;
+
+                    let rows = db_dw::list_run_loop_items(
+                        &self.pool,
+                        &claim.org_id,
+                        &claim.run_id,
+                        &claim.node_id,
+                    )
+                    .await
+                    .map_err(|e| ExecError::plain(format!("list loop items: {e}")))?;
+                    for r in rows {
+                        existing_items.insert(r.item_index, r);
+                    }
+                    if !confirm_unknown_items
+                        && existing_items.values().any(|r| r.status == "unknown")
+                    {
+                        return Err(ExecError::coded(
+                            "LOOP_UNKNOWN_ITEMS",
+                            "Loop redrive has items with unknown outcomes; confirm before re-executing",
+                        ));
+                    }
+                }
+
+                // Render every item up front so input-change detection runs before any dispatch.
+                type RenderedLoopItem = Result<(Map<String, Value>, String), ExecError>;
+                let mut rendered_inputs: Vec<RenderedLoopItem> = Vec::with_capacity(total);
+                for (index, item) in items.iter().enumerate() {
+                    let idem_key = format!("{}:{}:{index}", claim.run_id, claim.node_id);
+                    let scope = json!({
+                        "context": run_context,
+                        "inputs": Value::Object(config.clone()),
+                        "item": item,
+                        "index": index,
+                        "idempotencyKey": idem_key,
+                    });
+                    match render_template_with_redactions(
+                        &raw_input,
+                        &scope,
+                        &[],
+                        &mut |_| Ok(None),
+                        &|_| None,
+                    ) {
+                        Ok(rendered) => {
+                            let tool_input =
+                                rendered.rendered.as_object().cloned().unwrap_or_default();
+                            let input_hash = sha256_hex(
+                                &serde_json::to_vec(&Value::Object(tool_input.clone()))
+                                    .unwrap_or_default(),
+                            );
+                            rendered_inputs.push(Ok((tool_input, input_hash)));
+                        }
+                        Err(e) => rendered_inputs.push(Err(ExecError::plain(e))),
+                    }
+                }
+
+                if !dry_run && !confirm_changed_inputs {
+                    for (index, rendered) in rendered_inputs.iter().enumerate() {
+                        if let Some(prev) = existing_items.get(&(index as i32))
+                            && prev.status == "succeeded"
+                            && let Ok((_, ref input_hash)) = *rendered
+                            && (prev.tool != tool_name || prev.input_hash != *input_hash)
+                        {
+                            return Err(ExecError::coded(
+                                "LOOP_INPUTS_CHANGED",
+                                format!(
+                                    "Loop item {index} inputs changed since prior succeeded execution; confirm before re-executing"
+                                ),
+                            ));
+                        }
+                    }
+                }
+
                 let _ = insert_single_event_best_effort(
                     &self.pool,
                     &NewRunEventRow {
@@ -1827,40 +1951,110 @@ impl DagEngine {
                 let mut failed_indices: Vec<usize> = Vec::new();
                 let mut failures: Vec<Value> = Vec::new();
 
-                for (index, item) in items.iter().enumerate() {
-                    let idem_key = format!("{}:{}:{index}", claim.run_id, claim.node_id);
-                    let scope = json!({
-                        "context": run_context,
-                        "inputs": Value::Object(config.clone()),
-                        "item": item,
-                        "index": index,
-                        "idempotencyKey": idem_key,
-                    });
-                    let item_res = match render_template_with_redactions(
-                        &raw_input,
-                        &scope,
-                        &[],
-                        &mut |_| Ok(None),
-                        &|_| None,
-                    ) {
-                        Ok(rendered) => {
-                            let tool_input = rendered
-                                .rendered
-                                .as_object()
-                                .cloned()
-                                .unwrap_or_default();
-                            self.execute_raw_tool(claim, tool_name, &tool_input, "require_ok", dry_run)
-                                .await
+                for (index, rendered) in rendered_inputs.into_iter().enumerate() {
+                    let (tool_input, input_hash) = match rendered {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            failed_indices.push(index);
+                            failures.push(json!({
+                                "index": index,
+                                "error": {
+                                    "message": err.message,
+                                    "name": err.name,
+                                    "code": err.code,
+                                },
+                            }));
+                            results.push(Value::Null);
+                            continue;
                         }
-                        Err(e) => Err(ExecError::plain(e)),
                     };
+
+                    // Idempotent redrive: reuse checkpointed output for already-succeeded items.
+                    if !dry_run
+                        && let Some(prev) = existing_items.get(&(index as i32))
+                        && prev.status == "succeeded"
+                        && prev.tool == tool_name
+                        && prev.input_hash == input_hash
+                    {
+                        let cached = prev
+                            .result_json
+                            .as_ref()
+                            .and_then(|j| serde_json::from_str::<Value>(j.0.get()).ok())
+                            .unwrap_or(Value::Null);
+                        succeeded_count += 1;
+                        results.push(cached);
+                        continue;
+                    }
+
+                    if !dry_run {
+                        let fenced = db_dw::mark_run_loop_item_in_flight(
+                            &self.pool,
+                            &claim.org_id,
+                            &claim.run_id,
+                            &claim.node_id,
+                            index as i32,
+                            tool_name,
+                            &input_hash,
+                            &execution_id,
+                        )
+                        .await
+                        .map_err(|e| {
+                            ExecError::plain(format!("checkpoint loop item start: {e}"))
+                        })?;
+                        if fenced == 0 {
+                            return Err(ExecError::coded(
+                                janusly_core::dag_exec::LOOP_SUPERSEDED_CODE,
+                                "loop item execution superseded by newer claim",
+                            ));
+                        }
+                    }
+
+                    let item_res = self
+                        .execute_raw_tool(claim, tool_name, &tool_input, "require_ok", dry_run)
+                        .await;
 
                     match item_res {
                         Ok(out) => {
+                            if !dry_run {
+                                let raw_bytes = serde_json::to_vec(&out).unwrap_or_default();
+                                let truncated = raw_bytes.len() > 64 * 1024;
+                                let stored = safe_persist_value(&out, 64 * 1024);
+                                let _ = db_dw::save_run_loop_item_outcome(
+                                    &self.pool,
+                                    &claim.org_id,
+                                    &claim.run_id,
+                                    &claim.node_id,
+                                    index as i32,
+                                    &execution_id,
+                                    "succeeded",
+                                    Some(&stored),
+                                    truncated,
+                                )
+                                .await;
+                            }
                             succeeded_count += 1;
                             results.push(out);
                         }
                         Err(err) => {
+                            if !dry_run {
+                                let err_val = json!({
+                                    "message": err.message,
+                                    "name": err.name,
+                                    "code": err.code,
+                                });
+                                let _ = db_dw::save_run_loop_item_outcome(
+                                    &self.pool,
+                                    &claim.org_id,
+                                    &claim.run_id,
+                                    &claim.node_id,
+                                    index as i32,
+                                    &execution_id,
+                                    "failed",
+                                    Some(&err_val),
+                                    false,
+                                )
+                                .await;
+                            }
                             failed_indices.push(index);
                             failures.push(json!({
                                 "index": index,
@@ -1908,6 +2102,18 @@ impl DagEngine {
                     );
                     err.details = Some(details);
                     return Err(err);
+                }
+
+                if !dry_run {
+                    let _ = db_dw::settle_run_loop_replay(
+                        &self.pool,
+                        &claim.org_id,
+                        &claim.run_id,
+                        &claim.node_id,
+                        &execution_id,
+                        &config_digest,
+                    )
+                    .await;
                 }
                 let _ = insert_single_event_best_effort(
                     &self.pool,
@@ -2039,7 +2245,9 @@ impl DagEngine {
                 )));
             };
             let parsed = parse_workflow(ver.dag_json.0.get().as_bytes()).map_err(|_| {
-                ExecError::plain(format!("Subworkflow snapshot failed validation: {workflow_id}"))
+                ExecError::plain(format!(
+                    "Subworkflow snapshot failed validation: {workflow_id}"
+                ))
             })?;
             child_wf = Some(parsed);
             child_version_id = ver.id;
@@ -2078,7 +2286,8 @@ impl DagEngine {
             "childVersion": child_version,
             "waitingSince": format_millis_z(now),
         });
-        let parent_state = safe_persist_value(&json!({ "waiting": parent_meta }), STATE_JSON_MAX_BYTES);
+        let parent_state =
+            safe_persist_value(&json!({ "waiting": parent_meta }), STATE_JSON_MAX_BYTES);
 
         let mut tx = self
             .pool
@@ -2282,7 +2491,9 @@ impl DagEngine {
                 continue;
             };
             if row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
-                return Err(ExecError::plain(format!("Secret credential expired: {name}")));
+                return Err(ExecError::plain(format!(
+                    "Secret credential expired: {name}"
+                )));
             }
             let Some(state) = self.state.as_ref() else {
                 continue;
@@ -2449,12 +2660,20 @@ impl DagEngine {
             });
         }
 
-        let _ = record_recovery_impact_tx(&mut tx, &claim.run_id, &claim.node_id, finished_at).await;
+        let _ =
+            record_recovery_impact_tx(&mut tx, &claim.run_id, &claim.node_id, finished_at).await;
 
         let mut quarantined = false;
         if !violations.is_empty() {
             quarantined = self
-                .persist_semantic_violations_tx(&mut tx, &mut events, claim, wf, &violations, finished_at)
+                .persist_semantic_violations_tx(
+                    &mut tx,
+                    &mut events,
+                    claim,
+                    wf,
+                    &violations,
+                    finished_at,
+                )
                 .await?;
         }
 
@@ -2574,7 +2793,8 @@ impl DagEngine {
             .ok_or_else(|| "run missing".to_owned())?;
         let wf_id_opt = (!wf.id.is_empty()).then_some(wf.id.as_str());
         for v in violations {
-            let case_id = stable_semantic_id("sem", &[&header.org_id, &claim.run_id, &v.detector_id]);
+            let case_id =
+                stable_semantic_id("sem", &[&header.org_id, &claim.run_id, &v.detector_id]);
             let state = if v.action == "quarantine" {
                 "contained"
             } else {
@@ -2672,10 +2892,7 @@ impl DagEngine {
     ) -> Result<(), String> {
         let serr = exec_err.to_serialized_map();
         let policy = parse_retry_policy(&node.config);
-        let max_attempts = policy
-            .as_ref()
-            .map(|p| p.max_attempts.max(1))
-            .unwrap_or(1);
+        let max_attempts = policy.as_ref().map(|p| p.max_attempts.max(1)).unwrap_or(1);
         if claim.attempt >= max_attempts || !should_retry(&serr, policy.as_ref()) {
             return self.fail_node(claim, Some(wf), exec_err).await;
         }
@@ -2875,10 +3092,7 @@ impl DagEngine {
                 .as_ref()
                 .and_then(|j| serde_json::from_str(j.0.get()).ok())
                 .unwrap_or_else(|| json!({}));
-            let wf_json = safe_persist_value(
-                raw_env.get("workflow").unwrap_or(&json!({})),
-                0,
-            );
+            let wf_json = safe_persist_value(raw_env.get("workflow").unwrap_or(&json!({})), 0);
             let node_json = wf_ref
                 .and_then(|w| w.nodes.iter().find(|n| n.id == claim.node_id))
                 .and_then(|n| serde_json::to_value(n).ok())
@@ -3071,8 +3285,14 @@ impl DagEngine {
                 "dedupeKey".to_owned(),
                 json!(format!("dlq:{wf_id}:{}", claim.node_id)),
             );
-            dispatch_alert(&self.pool, master_keys, &org_id, "dlq.entry_created", dlq_payload)
-                .await;
+            dispatch_alert(
+                &self.pool,
+                master_keys,
+                &org_id,
+                "dlq.entry_created",
+                dlq_payload,
+            )
+            .await;
 
             if let Some(item_id) = rec_id {
                 let mut rec_payload = Map::new();
@@ -3136,7 +3356,10 @@ impl DagEngine {
         }
 
         materialize_approval_waiting_metadata(&mut metadata, checkpoint_at);
-        metadata.insert("waitingSince".to_owned(), json!(format_millis_z(checkpoint_at)));
+        metadata.insert(
+            "waitingSince".to_owned(),
+            json!(format_millis_z(checkpoint_at)),
+        );
 
         let mut wake_at = waiting.wake_at;
         let mut wake_reason = "";
@@ -3165,7 +3388,8 @@ impl DagEngine {
             _ => {}
         }
 
-        let is_tool_approval = metadata.get("kind").and_then(Value::as_str) == Some("tool_approval");
+        let is_tool_approval =
+            metadata.get("kind").and_then(Value::as_str) == Some("tool_approval");
         let tool_alert_payload = if is_tool_approval {
             let approval_id = metadata
                 .get("approvalId")
@@ -3173,7 +3397,10 @@ impl DagEngine {
                 .unwrap_or("")
                 .to_owned();
             let mut p = Map::new();
-            p.insert("dedupeKey".to_owned(), json!(format!("tool_approval:{approval_id}")));
+            p.insert(
+                "dedupeKey".to_owned(),
+                json!(format!("tool_approval:{approval_id}")),
+            );
             p.insert("approvalId".to_owned(), json!(approval_id));
             p.insert("runId".to_owned(), json!(claim.run_id));
             p.insert("nodeId".to_owned(), json!(claim.node_id));
@@ -3219,7 +3446,9 @@ impl DagEngine {
             return Ok(());
         };
         if header.status == "cancelled" {
-            return self.cancel_running_node_in_tx(tx, claim, checkpoint_at).await;
+            return self
+                .cancel_running_node_in_tx(tx, claim, checkpoint_at)
+                .await;
         }
         let marked = db_dw::mark_run_node_waiting_tx(
             &mut tx,
@@ -3307,9 +3536,7 @@ impl DagEngine {
         {
             return;
         }
-        let _ = self
-            .cancel_running_node_in_tx(tx, claim, event_now())
-            .await;
+        let _ = self.cancel_running_node_in_tx(tx, claim, event_now()).await;
     }
 
     async fn cancel_running_node_in_tx(
@@ -3453,9 +3680,10 @@ impl DagEngine {
                         "Condition not met"
                     };
                     let skip_state = json!({ "skipped": { "reason": reason } });
-                    let rows = db_dw::skip_run_node_tx(tx, run_id, &node.id, &skip_state, skipped_at)
-                        .await
-                        .map_err(|e| format!("skip node {}: {e}", node.id))?;
+                    let rows =
+                        db_dw::skip_run_node_tx(tx, run_id, &node.id, &skip_state, skipped_at)
+                            .await
+                            .map_err(|e| format!("skip node {}: {e}", node.id))?;
                     if rows > 0 {
                         events.push(NewRunEventRow {
                             id: new_uuid_v7(),
@@ -3591,7 +3819,10 @@ impl DagEngine {
         for row in due {
             match row.reason.as_str() {
                 "wait_until" => {
-                    if self.complete_wait_until_timer(&row.run_id, &row.node_id, &row.run_node_id).await {
+                    if self
+                        .complete_wait_until_timer(&row.run_id, &row.node_id, &row.run_node_id)
+                        .await
+                    {
                         processed += 1;
                         deliver_parent_notifications(&self.pool, &row.run_id).await;
                     }
@@ -3605,7 +3836,10 @@ impl DagEngine {
                     }
                 }
                 "approval_timeout" => {
-                    if self.process_approval_timeout(&row.run_id, &row.node_id, &row.run_node_id).await {
+                    if self
+                        .process_approval_timeout(&row.run_id, &row.node_id, &row.run_node_id)
+                        .await
+                    {
                         processed += 1;
                         deliver_parent_notifications(&self.pool, &row.run_id).await;
                     }
@@ -3624,12 +3858,7 @@ impl DagEngine {
         processed
     }
 
-    async fn process_approval_nudge(
-        &self,
-        run_id: &str,
-        node_id: &str,
-        run_node_id: &str,
-    ) -> bool {
+    async fn process_approval_nudge(&self, run_id: &str, node_id: &str, run_node_id: &str) -> bool {
         let Ok(mut tx) = self.pool.begin().await else {
             return false;
         };
@@ -3659,10 +3888,7 @@ impl DagEngine {
         }
         let mut state_val: Value =
             serde_json::from_str(waiting_node.state_json.0.get()).unwrap_or_else(|_| json!({}));
-        let Some(waiting_obj) = state_val
-            .get_mut("waiting")
-            .and_then(Value::as_object_mut)
-        else {
+        let Some(waiting_obj) = state_val.get_mut("waiting").and_then(Value::as_object_mut) else {
             let _ = db_dw::delete_wakeup_tx(&mut tx, run_node_id).await;
             let _ = tx.commit().await;
             return false;
@@ -3688,10 +3914,7 @@ impl DagEngine {
             .unwrap_or(0);
 
         waiting_obj.insert("nudgeCount".to_owned(), json!(nudge_count));
-        waiting_obj.insert(
-            "lastNudgedAt".to_owned(),
-            json!(format_millis_z(nudged_at)),
-        );
+        waiting_obj.insert("lastNudgedAt".to_owned(), json!(format_millis_z(nudged_at)));
         waiting_obj.remove("nextNudgeAt");
 
         let mut next_wake: Option<(DateTime<Utc>, &str)> = None;
@@ -3728,10 +3951,9 @@ impl DagEngine {
             .unwrap_or("")
             .to_owned();
 
-        let updated =
-            db_dw::update_waiting_node_state_tx(&mut tx, run_id, node_id, &state_val)
-                .await
-                .unwrap_or(0);
+        let updated = db_dw::update_waiting_node_state_tx(&mut tx, run_id, node_id, &state_val)
+            .await
+            .unwrap_or(0);
         if updated == 0 {
             return false;
         }
@@ -3796,12 +4018,7 @@ impl DagEngine {
         true
     }
 
-    async fn expire_tool_approval(
-        &self,
-        run_id: &str,
-        node_id: &str,
-        run_node_id: &str,
-    ) -> bool {
+    async fn expire_tool_approval(&self, run_id: &str, node_id: &str, run_node_id: &str) -> bool {
         let Ok(mut tx) = self.pool.begin().await else {
             return false;
         };
@@ -3885,7 +4102,8 @@ impl DagEngine {
         });
         let state_json = safe_persist_value(&json!({ "output": &output }), STATE_JSON_MAX_BYTES);
         let Ok(done) =
-            db_dw::complete_waiting_node_tx(&mut tx, run_id, node_id, &state_json, resumed_at).await
+            db_dw::complete_waiting_node_tx(&mut tx, run_id, node_id, &state_json, resumed_at)
+                .await
         else {
             return false;
         };
@@ -3986,9 +4204,8 @@ impl DagEngine {
                     .map(str::trim)
                     .unwrap_or("")
                     .to_owned();
-                if let Some(waiting_obj) = state_val
-                    .get_mut("waiting")
-                    .and_then(Value::as_object_mut)
+                if let Some(waiting_obj) =
+                    state_val.get_mut("waiting").and_then(Value::as_object_mut)
                 {
                     waiting_obj.insert("assignee".to_owned(), json!(escalate_to));
                     if !escalated_from.is_empty() {
@@ -4000,14 +4217,10 @@ impl DagEngine {
                         json!(format_millis_z(timed_out_at)),
                     );
                 }
-                let updated = db_dw::update_waiting_node_state_tx(
-                    &mut tx,
-                    run_id,
-                    node_id,
-                    &state_val,
-                )
-                .await
-                .unwrap_or(0);
+                let updated =
+                    db_dw::update_waiting_node_state_tx(&mut tx, run_id, node_id, &state_val)
+                        .await
+                        .unwrap_or(0);
                 if updated == 0 {
                     return false;
                 }
@@ -4195,7 +4408,10 @@ fn event_now() -> DateTime<Utc> {
     DateTime::from_timestamp_millis(millis).unwrap_or(now)
 }
 
-async fn insert_single_event_best_effort(pool: &PgPool, ev: &NewRunEventRow) -> Result<(), sqlx::Error> {
+async fn insert_single_event_best_effort(
+    pool: &PgPool,
+    ev: &NewRunEventRow,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO run_events (id, run_id, org_id, node_id, type, payload, created_at, actor) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -4377,6 +4593,11 @@ fn safe_persist_value(value: &Value, max_bytes: usize) -> Value {
 
 fn new_uuid_v7() -> String {
     Uuid::new_v4().to_string()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn collect_secret_names(value: &Value, names: &mut HashSet<String>) {

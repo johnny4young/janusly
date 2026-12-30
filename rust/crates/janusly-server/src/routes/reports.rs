@@ -1,42 +1,40 @@
 use std::collections::HashSet;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration, Utc};
-use url::Url;
 use janusly_core::evidence::{
-    earliest_evidence_rows, fit_evidence_trail, safe_failure_signature, scrub_evidence_metadata,
-    scrub_evidence_text, scrub_evidence_value, scrub_failure_text, scrub_stored_signature,
-    seal_recovery_evidence_value, DEFAULT_EVIDENCE_AUDIT_TRAIL_LIMIT, MAX_EVIDENCE_TRAIL_BYTES,
+    DEFAULT_EVIDENCE_AUDIT_TRAIL_LIMIT, MAX_EVIDENCE_TRAIL_BYTES, earliest_evidence_rows,
+    fit_evidence_trail, safe_failure_signature, scrub_evidence_metadata, scrub_evidence_text,
+    scrub_evidence_value, scrub_failure_text, scrub_stored_signature, seal_recovery_evidence_value,
 };
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::reports::{
+    ActionSurface, BriefRecoveryCaseInput, MAX_BRIEF_SOURCE_ROWS, OperationsBrief, RankedAction,
+    RunExplainAudit, RunExplainEvent, RunExplainNode, RunExplainRun,
     build_recovery_validation_markdown, build_run_explain_report, cluster_action,
     dead_letter_action, dedupe_sorted_warnings, project_allowed_actions, rank_actions,
     recovery_case_actions, recovery_validation_filename, render_evidence_markdown,
-    render_value_dashboard_markdown, report_attachment_name, run_approval_action, ActionSurface,
-    BriefRecoveryCaseInput, OperationsBrief, RankedAction, RunExplainAudit, RunExplainEvent,
-    RunExplainNode, RunExplainRun, MAX_BRIEF_SOURCE_ROWS,
+    render_value_dashboard_markdown, report_attachment_name, run_approval_action,
 };
-use janusly_core::signature::{
-    self, FailureCluster, FailureSample, SignatureContext,
-};
+use janusly_core::signature::{self, FailureCluster, FailureSample, SignatureContext};
 use janusly_core::wire::{format_millis_utc, format_rfc3339_nano};
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::recovery as db_rec;
 use janusly_db::reports as db_reports;
 use janusly_db::runs as db_runs;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
+use url::Url;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
 use crate::integration_tools::execute_integration_tool;
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::recovery::{recovery_item_view, recovery_metrics_value};
 use crate::routes::recovery_extra::query_recovery_validation;
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
@@ -778,8 +776,12 @@ pub async fn post_recovery_evidence(
     )
     .await;
 
-    let filename =
-        report_attachment_name("evidence", &id, &format!("evidence-{}", item.status), &format);
+    let filename = report_attachment_name(
+        "evidence",
+        &id,
+        &format!("evidence-{}", item.status),
+        &format,
+    );
     let disposition = format!("attachment; filename=\"{filename}\"");
     let digest_hdr = format!("sha256={}", seal.sha256);
     if format == "json" {
@@ -886,7 +888,12 @@ async fn load_brief_failure_clusters(
                     recurred.insert(s);
                 }
             }
-            Err(_) => return (Vec::new(), vec!["failure_recurrence_unavailable".to_owned()]),
+            Err(_) => {
+                return (
+                    Vec::new(),
+                    vec!["failure_recurrence_unavailable".to_owned()],
+                );
+            }
         }
     }
 
@@ -902,7 +909,9 @@ async fn load_brief_failure_clusters(
             workflow_id: String::new(),
             workflow_name: String::new(),
             error_json: row.error_json.map(|j| j.0.get().to_owned()),
-            created_at: row.created_at.unwrap_or(chrono::DateTime::<Utc>::UNIX_EPOCH),
+            created_at: row
+                .created_at
+                .unwrap_or(chrono::DateTime::<Utc>::UNIX_EPOCH),
         };
         enrich_sample_from_input(&mut sample, row.input_json.as_ref().map(|j| j.0.get()));
         samples.push(sample);
@@ -918,7 +927,9 @@ async fn load_brief_failure_clusters(
             workflow_id: String::new(),
             workflow_name: String::new(),
             error_json: row.error_json.map(|j| j.0.get().to_owned()),
-            created_at: row.finished_at.unwrap_or(chrono::DateTime::<Utc>::UNIX_EPOCH),
+            created_at: row
+                .finished_at
+                .unwrap_or(chrono::DateTime::<Utc>::UNIX_EPOCH),
         };
         enrich_sample_from_input(&mut sample, row.input_json.as_ref().map(|j| j.0.get()));
         samples.push(sample);
@@ -1076,8 +1087,7 @@ pub(crate) async fn build_operations_brief(
     }
 
     if permissions.contains("dlq.read") {
-        match db_reports::list_open_dead_letter_summaries(pool, org_id, MAX_BRIEF_SOURCE_ROWS)
-            .await
+        match db_reports::list_open_dead_letter_summaries(pool, org_id, MAX_BRIEF_SOURCE_ROWS).await
         {
             Ok(rows) => {
                 for row in rows {
@@ -1188,7 +1198,11 @@ fn build_run_explain_slack_text(report: &Value, workflow_name: &str, run_id: &st
     } else {
         workflow_name
     };
-    let short_id = if run_id.len() > 8 { &run_id[..8] } else { run_id };
+    let short_id = if run_id.len() > 8 {
+        &run_id[..8]
+    } else {
+        run_id
+    };
     let mut lines = vec![format!(
         "*Janusly run explain: {wf_name} – {status} – {short_id}*"
     )];
@@ -1239,7 +1253,11 @@ fn build_run_explain_github_title(workflow_name: &str, run_status: &str, run_id:
     } else {
         workflow_name
     };
-    let short_id = if run_id.len() > 8 { &run_id[..8] } else { run_id };
+    let short_id = if run_id.len() > 8 {
+        &run_id[..8]
+    } else {
+        run_id
+    };
     format!("Janusly run explain: {wf_name} – {run_status} ({short_id})")
 }
 
@@ -1425,7 +1443,11 @@ pub async fn deliver_run_explain(
             input.insert("credential".to_owned(), json!(dest.credential_name));
             input.insert(
                 "text".to_owned(),
-                json!(build_run_explain_slack_text(&report, &wf_name, &parsed.run_id)),
+                json!(build_run_explain_slack_text(
+                    &report,
+                    &wf_name,
+                    &parsed.run_id
+                )),
             );
             ("slack.post", input)
         }

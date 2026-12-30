@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use sqlx::types::Json;
 use sqlx::PgPool;
+use sqlx::types::Json;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct PromptRow {
@@ -272,10 +272,7 @@ pub async fn get_memory_consent_revoked_at(
     .await
 }
 
-pub async fn count_memory_entries_for_org(
-    pool: &PgPool,
-    org_id: &str,
-) -> Result<i64, sqlx::Error> {
+pub async fn count_memory_entries_for_org(pool: &PgPool, org_id: &str) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar::<_, i64>("SELECT count(*)::int8 FROM memory_entries WHERE org_id = $1")
         .bind(org_id)
         .fetch_one(pool)

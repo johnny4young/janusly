@@ -73,7 +73,9 @@ const FIELD_SPECS: [FieldSpec; 5] = [
 pub fn parse(expression: &str) -> Result<Schedule, String> {
     let fields: Vec<&str> = expression.split_whitespace().collect();
     if fields.len() != 5 {
-        return Err("cron expression must have 5 fields (minute hour day month weekday)".to_owned());
+        return Err(
+            "cron expression must have 5 fields (minute hour day month weekday)".to_owned(),
+        );
     }
 
     let (minute_vals, _) = parse_field(fields[0], &FIELD_SPECS[0])?;
@@ -120,11 +122,14 @@ fn parse_field(field: &str, spec: &FieldSpec) -> Result<(Vec<i32>, bool), String
 
     for part in field.split(',') {
         let (range_part, step) = if let Some((before, after)) = part.split_once('/') {
-            let parsed = after.parse::<i32>().map_err(|_| {
-                format!("invalid cron step in {} field: {part:?}", spec.name)
-            })?;
+            let parsed = after
+                .parse::<i32>()
+                .map_err(|_| format!("invalid cron step in {} field: {part:?}", spec.name))?;
             if parsed < 1 {
-                return Err(format!("invalid cron step in {} field: {part:?}", spec.name));
+                return Err(format!(
+                    "invalid cron step in {} field: {part:?}",
+                    spec.name
+                ));
             }
             (before, parsed)
         } else {
@@ -134,21 +139,24 @@ fn parse_field(field: &str, spec: &FieldSpec) -> Result<(Vec<i32>, bool), String
         let (low, high) = if range_part == "*" {
             (spec.min, spec.max)
         } else if let Some((a_str, b_str)) = range_part.split_once('-') {
-            let a = a_str.parse::<i32>().map_err(|_| {
-                format!("invalid cron range in {} field: {part:?}", spec.name)
-            })?;
-            let b = b_str.parse::<i32>().map_err(|_| {
-                format!("invalid cron range in {} field: {part:?}", spec.name)
-            })?;
+            let a = a_str
+                .parse::<i32>()
+                .map_err(|_| format!("invalid cron range in {} field: {part:?}", spec.name))?;
+            let b = b_str
+                .parse::<i32>()
+                .map_err(|_| format!("invalid cron range in {} field: {part:?}", spec.name))?;
             if a > b {
-                return Err(format!("invalid cron range in {} field: {part:?}", spec.name));
+                return Err(format!(
+                    "invalid cron range in {} field: {part:?}",
+                    spec.name
+                ));
             }
             is_wildcard = false;
             (a, b)
         } else {
-            let value = range_part.parse::<i32>().map_err(|_| {
-                format!("invalid cron value in {} field: {part:?}", spec.name)
-            })?;
+            let value = range_part
+                .parse::<i32>()
+                .map_err(|_| format!("invalid cron value in {} field: {part:?}", spec.name))?;
             is_wildcard = false;
             (value, value)
         };
@@ -331,7 +339,8 @@ pub fn build_heatmap(fires: &[CronFire]) -> Vec<HeatmapCell> {
     totals
         .into_values()
         .map(|mut cell| {
-            cell.anomaly = is_anomalous_cell(cell.total - cell.in_progress, cell.failed, overall_rate);
+            cell.anomaly =
+                is_anomalous_cell(cell.total - cell.in_progress, cell.failed, overall_rate);
             cell
         })
         .collect()

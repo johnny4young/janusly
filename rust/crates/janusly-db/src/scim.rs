@@ -774,13 +774,12 @@ pub async fn delete_scim_membership_by_email(
     email: &str,
     invited_by: &str,
 ) -> Result<u64, sqlx::Error> {
-    let res = sqlx::query(
-        "DELETE FROM org_members WHERE org_id = $1 AND email = $2 AND invited_by = $3",
-    )
-    .bind(org_id)
-    .bind(email)
-    .bind(invited_by)
-    .execute(pool)
-    .await?;
+    let res =
+        sqlx::query("DELETE FROM org_members WHERE org_id = $1 AND email = $2 AND invited_by = $3")
+            .bind(org_id)
+            .bind(email)
+            .bind(invited_by)
+            .execute(pool)
+            .await?;
     Ok(res.rows_affected())
 }

@@ -1,16 +1,16 @@
 use std::sync::LazyLock;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use janusly_core::rbac::Role;
 use janusly_core::upstream_feed::{
-    fail_open, is_valid_kind, parse_feed, ParseResult, DEFAULT_CHECK_INTERVAL_SECONDS,
-    DEFAULT_FAILURE_THRESHOLD, MAX_CHECK_INTERVAL_SECONDS, MAX_EXPECTED_COMPONENTS,
-    MAX_FAILURE_THRESHOLD, MIN_CHECK_INTERVAL_SECONDS, MIN_FAILURE_THRESHOLD,
+    DEFAULT_CHECK_INTERVAL_SECONDS, DEFAULT_FAILURE_THRESHOLD, MAX_CHECK_INTERVAL_SECONDS,
+    MAX_EXPECTED_COMPONENTS, MAX_FAILURE_THRESHOLD, MIN_CHECK_INTERVAL_SECONDS,
+    MIN_FAILURE_THRESHOLD, ParseResult, fail_open, is_valid_kind, parse_feed,
 };
 use janusly_core::wire::format_rfc3339_nano_local;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::upstream::{
     self as db_up, NewUpstreamSource, UpdateUpstreamSource, UpstreamHealthSourceRow,
 };
@@ -21,8 +21,8 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::outbound_http::{fetch_http_target, FetchOptions};
-use crate::response::{write_unversioned, OpResult};
+use crate::outbound_http::{FetchOptions, fetch_http_target};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::authenticate_and_gate;
 use crate::{AppState, RequestId};
 
@@ -83,19 +83,13 @@ pub async fn list_sources(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        UPSTREAM_READ_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, UPSTREAM_READ_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(resolver) = state.auth.as_ref() else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -215,7 +209,9 @@ async fn create_source_core(state: &AppState, ctx: &AuthContext, body: Body) -> 
 
     let id = Uuid::new_v4().to_string();
     let comps_val = serde_json::json!(parsed.expected_components);
-    let threshold = parsed.failure_threshold.unwrap_or(DEFAULT_FAILURE_THRESHOLD);
+    let threshold = parsed
+        .failure_threshold
+        .unwrap_or(DEFAULT_FAILURE_THRESHOLD);
     let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
     let pool = resolver.pool();
     let row = match db_up::insert_upstream_health_source(
@@ -269,12 +265,7 @@ async fn create_source_core(state: &AppState, ctx: &AuthContext, body: Body) -> 
     OpResult::ok_status(StatusCode::CREATED, &payload)
 }
 
-async fn update_source_core(
-    state: &AppState,
-    ctx: &AuthContext,
-    id: &str,
-    body: Body,
-) -> OpResult {
+async fn update_source_core(state: &AppState, ctx: &AuthContext, id: &str, body: Body) -> OpResult {
     let Some(resolver) = state.auth.as_ref() else {
         return OpResult::internal_error();
     };
@@ -302,7 +293,12 @@ async fn update_source_core(
     };
 
     let recheck = before.enabled != parsed.enabled
-        || !same_target(&before, &parsed.kind, &parsed.url, &parsed.expected_components);
+        || !same_target(
+            &before,
+            &parsed.kind,
+            &parsed.url,
+            &parsed.expected_components,
+        );
     let comps_val = serde_json::json!(parsed.expected_components);
     let row = match db_up::update_upstream_health_source_tx(
         &mut tx,
@@ -343,11 +339,17 @@ async fn update_source_core(
         }
     };
 
-    let resumed =
-        match db_meta::resume_upstream_paused_workflows_tx(&mut tx, &ctx.org_id, None, None).await {
-            Ok(ids) => ids,
-            Err(_) => return OpResult::internal_error(),
-        };
+    let resumed = match db_meta::resume_upstream_paused_workflows_tx(
+        &mut tx,
+        &ctx.org_id,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(ids) => ids,
+        Err(_) => return OpResult::internal_error(),
+    };
     if tx.commit().await.is_err() {
         return OpResult::internal_error();
     }
@@ -402,8 +404,7 @@ async fn delete_source_core(state: &AppState, ctx: &AuthContext, id: &str) -> Op
         Ok(tx) => tx,
         Err(_) => return OpResult::internal_error(),
     };
-    let Some(row) = (match db_up::delete_upstream_health_source_tx(&mut tx, &ctx.org_id, id).await
-    {
+    let Some(row) = (match db_up::delete_upstream_health_source_tx(&mut tx, &ctx.org_id, id).await {
         Ok(r) => r,
         Err(_) => return OpResult::internal_error(),
     }) else {
@@ -414,11 +415,17 @@ async fn delete_source_core(state: &AppState, ctx: &AuthContext, id: &str) -> Op
             None,
         );
     };
-    let resumed =
-        match db_meta::resume_upstream_paused_workflows_tx(&mut tx, &ctx.org_id, None, None).await {
-            Ok(ids) => ids,
-            Err(_) => return OpResult::internal_error(),
-        };
+    let resumed = match db_meta::resume_upstream_paused_workflows_tx(
+        &mut tx,
+        &ctx.org_id,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(ids) => ids,
+        Err(_) => return OpResult::internal_error(),
+    };
     if tx.commit().await.is_err() {
         return OpResult::internal_error();
     }
@@ -598,8 +605,13 @@ async fn check_source_core(state: &AppState, ctx: &AuthContext, id: &str) -> OpR
         {
             let changed_res = if parse.degraded {
                 let reason = format!(r#"Upstream "{}" degraded ({})"#, locked.name, parse.status);
-                db_up::pause_workflows_for_upstream_tx(&mut tx, &locked.org_id, &locked.name, &reason)
-                    .await
+                db_up::pause_workflows_for_upstream_tx(
+                    &mut tx,
+                    &locked.org_id,
+                    &locked.name,
+                    &reason,
+                )
+                .await
             } else {
                 db_meta::resume_upstream_paused_workflows_tx(
                     &mut tx,
@@ -678,7 +690,12 @@ async fn check_source_core(state: &AppState, ctx: &AuthContext, id: &str) -> OpR
 
 async fn parse_source_body(body: Body) -> Result<ParsedSource, OpResult> {
     let fail = |msg: &'static str| {
-        OpResult::error(StatusCode::BAD_REQUEST, "upstream_invalid_source", msg, None)
+        OpResult::error(
+            StatusCode::BAD_REQUEST,
+            "upstream_invalid_source",
+            msg,
+            None,
+        )
     };
     let bytes = to_bytes(body, MAX_BODY_BYTES)
         .await
@@ -749,7 +766,9 @@ fn decode_expected_components(val: &Value) -> Vec<String> {
 }
 
 fn same_target(row: &UpstreamHealthSourceRow, kind: &str, url: &str, comps: &[String]) -> bool {
-    row.kind == kind && row.url == url && decode_expected_components(&row.expected_components.0) == comps
+    row.kind == kind
+        && row.url == url
+        && decode_expected_components(&row.expected_components.0) == comps
 }
 
 fn source_view(row: UpstreamHealthSourceRow) -> Value {

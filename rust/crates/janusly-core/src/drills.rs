@@ -135,7 +135,9 @@ pub fn build_recovery_drill_outcome(facts: &DrillOutcomeFacts, now: DateTime<Utc
         None
     };
 
-    let attempt_count = facts.attempt_count.clamp(1, RECOVERY_DRILL_REPLAY_CHAIN_LIMIT);
+    let attempt_count = facts
+        .attempt_count
+        .clamp(1, RECOVERY_DRILL_REPLAY_CHAIN_LIMIT);
     DrillOutcome {
         status,
         started_at: facts.root_created_at.map(format_millis_utc),
@@ -275,14 +277,16 @@ fn build_breakdown(
     }
     let mut result: Vec<RecoveryValidationBreakdown> = groups
         .into_iter()
-        .map(|(key, (total, completed, recovered, accepted_loss))| RecoveryValidationBreakdown {
-            key,
-            total,
-            completed,
-            recovered,
-            accepted_loss,
-            recovery_rate_percent: rounded_percent(recovered, completed),
-        })
+        .map(
+            |(key, (total, completed, recovered, accepted_loss))| RecoveryValidationBreakdown {
+                key,
+                total,
+                completed,
+                recovered,
+                accepted_loss,
+                recovery_rate_percent: rounded_percent(recovered, completed),
+            },
+        )
         .collect();
     result.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.key.cmp(&b.key)));
     result

@@ -11,53 +11,20 @@ The internal listener exposes Prometheus metrics and verified build identity on
 `127.0.0.1:9464` by default. Public health returns only safe bounded status.
 When a separate collector runs on a managed platform, bind the listener to
 `0.0.0.0` only inside that platform's private service network and publish no
-host/public route for `9464`. The listener also carries build identity and
-pprof, so peers able to reach it belong to the privileged operator plane.
+host/public route for `9464`. Peers able to reach it belong to the privileged
+operator plane.
 
 Alert rules and the bundled Grafana dashboard name only metric families
 scraped from the exact executable during E2E. Node execution latency is
 reported in seconds and carries only the bounded `node_type` catalog label.
 
-## Local load and soak qualification
+## Runtime pools and background supervision
 
-`make qualify-local PROFILE=load CONFIRM=reset` runs the deliberately long,
-isolated load qualification. It is not part of `PROFILE=all`: the explicit
-profile runs three sequential scenarios with 2-minute warmups and 20-minute
-measurements, then allows six minutes for pools and goroutines to settle. The
-stack binds only to loopback, uses a Compose project whose name starts with
-`janusly-qualification-`, runs without Supabase or provider credentials, and
-enables development auth headers only for this disposable profile.
-
-The executable load generator retains a fixed-size atomic latency histogram,
-caps response bodies, and refuses non-loopback targets without an additional
-opt-in. Qualification fails on request errors, undrained queues, p95/p99 latency
-budgets, a 512 MiB peak RSS ceiling, or post-settle growth beyond the recorded
-RSS, heap, goroutine, and PostgreSQL-connection baselines. Burst PostgreSQL
-connections become eligible for retirement after five idle minutes and are
-checked every 30 seconds, so the post-settle comparison measures steady state
-rather than pgx's 30-minute default. The profile also checks the drained runtime
-in Chromium at desktop and compact widths, in English and Spanish. Every warmup
-and measured phase probes the tenant-scoped operator queue once per second.
-Transport failures and malformed snapshots fail the phase immediately; the
-explicit degraded envelope `{ "queue": null }` remains distinguishable from an
-empty queue but must retain 99.5% availability with no more than six consecutive
-unavailable snapshots. The summary preserves each phase's counts, observed
-peaks, availability, and longest blackout. Use `JANUSLY_LOAD_WARMUP_DURATION`,
-`JANUSLY_LOAD_MEASURE_DURATION`, and `JANUSLY_LOAD_SETTLE_SECONDS` together with
-`JANUSLY_LOAD_SMOKE=1` only for a local smoke; post-settle budgets remain visible
-but are required only by the default-duration qualification evidence. The load
-profile disables console trace export so exporter I/O does not distort the
-runtime under test. `JANUSLY_LOAD_QUEUE_PROBE_INTERVAL_SECONDS` exists for
-bounded harness tests, but qualification evidence uses the one-second default.
-
-The measured p95/p99 ceilings are 1.5/5 seconds for start-to-terminal, 750/1500
-milliseconds for the 50-VU shared-tenant run list, and 2/5 seconds for the
-diamond workflow. The list load includes the real centralized membership,
-policy, role, and permission boundary on every request; the smoke baseline must
-remain below the ceiling rather than replacing it with an unauthenticated query
-benchmark. The gate reuses the membership literal already resolved for the
-request instead of performing duplicate membership reads for rank and
-permission checks.
+The single-binary Rust runtime maintains separate bounded `SQLx` PostgreSQL
+pools for API requests and workflow execution workers. Every background loop
+runs under `BackgroundSupervisor`, receives immediate shutdown signaling on
+`SIGINT`/`SIGTERM`, and drains up to `JANUSLY_SHUTDOWN_DRAIN_SECONDS` (default
+30s) before remaining handles are aborted and pools close.
 
 Rate limits and workflow queue state are PostgreSQL-backed so multiple Janusly
 instances share one durable view. A store error keeps the documented fail-open

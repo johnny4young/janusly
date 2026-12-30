@@ -1,22 +1,22 @@
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::header::ACCEPT_LANGUAGE;
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use janusly_core::rbac::Role;
 use janusly_core::wire::format_rfc3339_nano_local;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::authenticate_and_gate;
 use crate::routes::ops_rollout::{
     recovery_artifact_view, recovery_case_detail_view, resolve_effective_permissions,
 };
 use crate::semantic_recovery_engine::{
-    approve_recovery_candidate, create_recovery_candidates, diagnose_recovery_case,
-    optional_recovery_diagnosis_enrichment, resolve_semantic_outcome_case,
-    validate_recovery_case_candidate, ManualReplacementInput, SemanticRecoveryError,
+    ManualReplacementInput, SemanticRecoveryError, approve_recovery_candidate,
+    create_recovery_candidates, diagnose_recovery_case, optional_recovery_diagnosis_enrichment,
+    resolve_semantic_outcome_case, validate_recovery_case_candidate,
 };
 use crate::{AppState, RequestId};
 
@@ -388,12 +388,7 @@ struct CandidateBindingBody {
     candidate_artifact_id: String,
 }
 
-async fn validate_core(
-    state: &AppState,
-    ctx: &AuthContext,
-    case_id: &str,
-    body: Body,
-) -> OpResult {
+async fn validate_core(state: &AppState, ctx: &AuthContext, case_id: &str, body: Body) -> OpResult {
     let Ok(parsed) = decode_governed_body::<CandidateBindingBody>(body).await else {
         return invalid_recovery_request();
     };
@@ -487,12 +482,7 @@ struct RecoveryApprovalBody {
     validation_artifact_id: String,
 }
 
-async fn approve_core(
-    state: &AppState,
-    ctx: &AuthContext,
-    case_id: &str,
-    body: Body,
-) -> OpResult {
+async fn approve_core(state: &AppState, ctx: &AuthContext, case_id: &str, body: Body) -> OpResult {
     let Ok(parsed) = decode_governed_body::<RecoveryApprovalBody>(body).await else {
         return invalid_recovery_request();
     };

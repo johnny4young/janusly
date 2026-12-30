@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -10,13 +10,13 @@ use janusly_core::orgconfig::{
     ai_provider_configured, get_definition, json_number, resolve_model_price, resolve_one,
 };
 use janusly_core::prompts::{
-    decode_variables, validate_prompt_name, PROMPT_DESCRIPTION_MAX_CHARS, PROMPT_TEMPLATE_MAX_BYTES,
+    PROMPT_DESCRIPTION_MAX_CHARS, PROMPT_TEMPLATE_MAX_BYTES, decode_variables, validate_prompt_name,
 };
 use janusly_core::rbac::Role;
 use janusly_core::wire::{
     compact_json_preserving_order, format_millis_utc, format_rfc3339_nano_local, raw_or_null,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::org_admin as db_org;
 use janusly_db::prompts::{
     self as db_pr, ConfidenceCalibrationRow, HandoffRow, NewPromptVersion, PromptRow,
@@ -29,7 +29,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -90,8 +90,7 @@ struct TemplateCatalogView {
     workflow: Box<RawValue>,
 }
 
-static TEMPLATE_CATALOG_JSON: &str =
-    include_str!("../../../../../assets/templates.json");
+static TEMPLATE_CATALOG_JSON: &str = include_str!("../../../../../assets/templates.json");
 
 static TEMPLATE_CATALOG: LazyLock<Vec<TemplateCatalogView>> = LazyLock::new(|| {
     let mut parsed: Vec<TemplateCatalogView> =
@@ -469,17 +468,12 @@ async fn pin_prompt_version_core(
             None,
         );
     };
-    let Some(target) = (match db_pr::get_prompt_version_by_number(
-        pool,
-        &ctx.org_id,
-        &prompt.id,
-        version,
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(_) => return OpResult::internal_error(),
-    }) else {
+    let Some(target) =
+        (match db_pr::get_prompt_version_by_number(pool, &ctx.org_id, &prompt.id, version).await {
+            Ok(v) => v,
+            Err(_) => return OpResult::internal_error(),
+        })
+    else {
         return OpResult::error(
             StatusCode::NOT_FOUND,
             "prompts_version_not_found",
@@ -921,12 +915,12 @@ pub async fn get_usage_costs_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_versioned(&req_id, usage_costs_core(&state, &ctx, &uri).await)
 }
 
@@ -1066,7 +1060,13 @@ fn effective_long_context(model: &str) -> Option<LongContextPriceWire> {
     })
 }
 
-fn bounded_query_int(pairs: &[(String, String)], name: &str, fallback: i64, low: i64, high: i64) -> i64 {
+fn bounded_query_int(
+    pairs: &[(String, String)],
+    name: &str,
+    fallback: i64,
+    low: i64,
+    high: i64,
+) -> i64 {
     query_first(pairs, name)
         .and_then(|v| v.parse::<i64>().ok())
         .map(|n| n.clamp(low, high))
@@ -1093,13 +1093,18 @@ async fn usage_costs_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> OpR
         Ok(r) => r,
         Err(_) => return OpResult::internal_error(),
     };
-    let step_rows =
-        match db_pr::list_usage_cost_steps(pool, &ctx.org_id, since, USAGE_COST_ROW_CAP, model_filter)
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => return OpResult::internal_error(),
-        };
+    let step_rows = match db_pr::list_usage_cost_steps(
+        pool,
+        &ctx.org_id,
+        since,
+        USAGE_COST_ROW_CAP,
+        model_filter,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => return OpResult::internal_error(),
+    };
 
     let mut totals = UsageCostTally::default();
     let mut without_run = UsageCostTally::default();
@@ -1248,7 +1253,8 @@ async fn usage_costs_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> OpR
         })
         .collect();
 
-    let retention_days = load_org_number(pool, &ctx.org_id, "retention.usageEventsDays").await as i64;
+    let retention_days =
+        load_org_number(pool, &ctx.org_id, "retention.usageEventsDays").await as i64;
     let lookup_env = |name: &str| std::env::var(name).ok();
     let ai_configured = ai_provider_configured(&lookup_env);
 

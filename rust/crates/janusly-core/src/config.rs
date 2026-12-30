@@ -35,7 +35,14 @@ impl ServerConfig {
 
         let production = is_production(&get);
 
-        let port = parse_u16_range(&get_trimmed, "JANUSLY_PORT", DEFAULT_PORT, 1, 65535, &mut problems);
+        let port = parse_u16_range(
+            &get_trimmed,
+            "JANUSLY_PORT",
+            DEFAULT_PORT,
+            1,
+            65535,
+            &mut problems,
+        );
         let api_pool_size = parse_u32_range(
             &get_trimmed,
             "JANUSLY_API_POOL_SIZE",
@@ -55,10 +62,12 @@ impl ServerConfig {
         };
 
         let mut http_host = get_trimmed("JANUSLY_HTTP_HOST");
-        if !matches!(http_host.as_str(), "" | "127.0.0.1" | "0.0.0.0" | "::1" | "::") {
-            problems.push(
-                "JANUSLY_HTTP_HOST must be empty, 127.0.0.1, 0.0.0.0, ::1, or ::".to_owned(),
-            );
+        if !matches!(
+            http_host.as_str(),
+            "" | "127.0.0.1" | "0.0.0.0" | "::1" | "::"
+        ) {
+            problems
+                .push("JANUSLY_HTTP_HOST must be empty, 127.0.0.1, 0.0.0.0, ::1, or ::".to_owned());
         }
 
         let dev_auth_active = dev_auth_headers_active(
@@ -109,7 +118,9 @@ pub fn is_production<F>(getenv: &F) -> bool
 where
     F: Fn(&str) -> String,
 {
-    getenv("JANUSLY_ENV").trim().eq_ignore_ascii_case("production")
+    getenv("JANUSLY_ENV")
+        .trim()
+        .eq_ignore_ascii_case("production")
 }
 
 pub fn dev_auth_headers_active(identity_provider: bool, production: bool, explicit: bool) -> bool {
@@ -186,9 +197,10 @@ mod tests {
 
         let err = ServerConfig::load(map_env(&[("JANUSLY_HTTP_HOST", "0.0.0.0")]))
             .expect_err("wildcard bind without opt-in must fail");
-        assert!(err
-            .to_string()
-            .contains("ALLOW_DEV_AUTH_HEADERS_ON_NETWORK=true"));
+        assert!(
+            err.to_string()
+                .contains("ALLOW_DEV_AUTH_HEADERS_ON_NETWORK=true")
+        );
 
         let ok = ServerConfig::load(map_env(&[
             ("JANUSLY_HTTP_HOST", "0.0.0.0"),

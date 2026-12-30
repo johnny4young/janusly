@@ -4,8 +4,8 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgPool};
 
 use crate::prompts::{
-    get_prompt_by_name, get_prompt_version_by_id, get_prompt_version_by_number, PromptRow,
-    PromptVersionRow,
+    PromptRow, PromptVersionRow, get_prompt_by_name, get_prompt_version_by_id,
+    get_prompt_version_by_number,
 };
 
 /* ----------------------------- Usage Events ------------------------------- */

@@ -1,22 +1,22 @@
 use std::collections::HashSet;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use janusly_core::evidence::{eval_export_filename, scrub_evidence_text, truncate_prompt};
 use janusly_core::rbac::Role;
 use janusly_core::wire::format_millis_utc;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::evals::{
     self as db_evals, EvalDatasetRow, EvalExampleRow, ExperimentRow, NewEvalDataset, NewEvalExample,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::auth::RouteGate;
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -602,5 +602,7 @@ pub async fn get_experiment(
             None,
         ));
     };
-    write_unversioned(OpResult::ok(&json!({ "experiment": experiment_view(&row) })))
+    write_unversioned(OpResult::ok(
+        &json!({ "experiment": experiment_view(&row) }),
+    ))
 }

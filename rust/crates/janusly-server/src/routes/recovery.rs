@@ -1,23 +1,21 @@
 use std::collections::{HashMap, HashSet};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration, Utc};
-use janusly_core::causal::{replay_decision, DecisionCandidate};
+use janusly_core::causal::{DecisionCandidate, replay_decision};
 use janusly_core::orgconfig::{get_definition, json_number, resolve_model_price, resolve_one};
 use janusly_core::rbac::Role;
 use janusly_core::recovery::{
     self, RECOVERY_ITEM_COMMENT_BODY_MAX, RECOVERY_QUEUE_PAGE_DEFAULT, RECOVERY_QUEUE_PAGE_MAX,
 };
-use janusly_core::signature::{
-    self, FailureSample, SignatureContext,
-};
+use janusly_core::signature::{self, FailureSample, SignatureContext};
 use janusly_core::wire::{
     escape_like_pattern, format_millis_utc, format_rfc3339_nano, format_rfc3339_nano_local,
     parse_text_search_query, raw_or_null,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::org_admin as db_org;
 use janusly_db::recovery::{
     self as db_rec, QueueCursorParams, RecoveryCaseRow, RecoveryDashboardSignalsRow,
@@ -26,12 +24,12 @@ use janusly_db::recovery::{
 };
 use janusly_db::runs as db_runs;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -88,11 +86,7 @@ pub(crate) fn queue_row_view(org_id: &str, row: &RecoveryQueueDbRow) -> Value {
     })
 }
 
-pub(crate) async fn dlq_list_items_core(
-    pool: &PgPool,
-    ctx: &AuthContext,
-    uri: &Uri,
-) -> OpResult {
+pub(crate) async fn dlq_list_items_core(pool: &PgPool, ctx: &AuthContext, uri: &Uri) -> OpResult {
     let pairs = query_pairs(uri);
     let status = query_first(&pairs, "status").unwrap_or("");
     if !status.is_empty() && !recovery::is_valid_dlq_status(status) {
@@ -136,22 +130,20 @@ pub(crate) async fn dlq_list_items_core(
                 s.to_owned()
             }
         });
-    let search_owned = match parse_text_search_query(
-        query_first(&pairs, "search").unwrap_or(""),
-        "search",
-    ) {
-        Ok(s) => s,
-        Err(err) => {
-            return OpResult::error(
-                StatusCode::BAD_REQUEST,
-                err.code,
-                err.message,
-                Some(err.params),
-            );
-        }
-    };
-    let search_like = (!search_owned.is_empty())
-        .then(|| format!("%{}%", escape_like_pattern(&search_owned)));
+    let search_owned =
+        match parse_text_search_query(query_first(&pairs, "search").unwrap_or(""), "search") {
+            Ok(s) => s,
+            Err(err) => {
+                return OpResult::error(
+                    StatusCode::BAD_REQUEST,
+                    err.code,
+                    err.message,
+                    Some(err.params),
+                );
+            }
+        };
+    let search_like =
+        (!search_owned.is_empty()).then(|| format!("%{}%", escape_like_pattern(&search_owned)));
     let mut limit: i64 = 100;
     if let Some(raw_limit) = query_first(&pairs, "limit")
         && let Ok(parsed) = raw_limit.parse::<i64>()
@@ -249,26 +241,24 @@ pub async fn get_dlq_queue(
             }
         });
 
-    let search_owned = match parse_text_search_query(
-        query_first(&pairs, "search").unwrap_or(""),
-        "search",
-    ) {
-        Ok(s) => s,
-        Err(err) => {
-            return write_unversioned(OpResult::error(
-                StatusCode::BAD_REQUEST,
-                err.code,
-                err.message,
-                Some(err.params),
-            ));
-        }
-    };
+    let search_owned =
+        match parse_text_search_query(query_first(&pairs, "search").unwrap_or(""), "search") {
+            Ok(s) => s,
+            Err(err) => {
+                return write_unversioned(OpResult::error(
+                    StatusCode::BAD_REQUEST,
+                    err.code,
+                    err.message,
+                    Some(err.params),
+                ));
+            }
+        };
 
     let day_range = query_first(&pairs, "day")
         .filter(|s| !s.is_empty())
         .and_then(recovery::parse_day_range);
-    let search_like = (!search_owned.is_empty())
-        .then(|| format!("%{}%", escape_like_pattern(&search_owned)));
+    let search_like =
+        (!search_owned.is_empty()).then(|| format!("%{}%", escape_like_pattern(&search_owned)));
     let mut page_size = RECOVERY_QUEUE_PAGE_DEFAULT;
     if let Some(raw_limit) = query_first(&pairs, "limit")
         && let Ok(parsed) = raw_limit.parse::<i64>()
@@ -277,8 +267,8 @@ pub async fn get_dlq_queue(
         page_size = parsed.min(RECOVERY_QUEUE_PAGE_MAX);
     }
 
-    let cursor = query_first(&pairs, "cursor")
-        .and_then(|raw| recovery::decode_queue_cursor(raw, sort));
+    let cursor =
+        query_first(&pairs, "cursor").and_then(|raw| recovery::decode_queue_cursor(raw, sort));
     let cursor_params = cursor.as_ref().map(|c| {
         let sla_key = if sort == "sla" {
             c.key
@@ -336,7 +326,10 @@ pub async fn get_dlq_queue(
         None
     };
 
-    let items: Vec<Value> = rows.iter().map(|r| queue_row_view(&ctx.org_id, r)).collect();
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|r| queue_row_view(&ctx.org_id, r))
+        .collect();
     write_unversioned(OpResult::ok(&json!({
         "items": items,
         "nextCursor": next_cursor,
@@ -745,11 +738,19 @@ async fn recovery_item_action_core(
                 );
             }
             new_owner = Some(&owner_in);
-            (&current_status_slice, item.status.as_str(), "recovery.item.assigned")
+            (
+                &current_status_slice,
+                item.status.as_str(),
+                "recovery.item.assigned",
+            )
         }
         "escalate" => {
             new_severity = Some(recovery::escalate_severity(&item.severity));
-            (&current_status_slice, item.status.as_str(), "recovery.item.escalated")
+            (
+                &current_status_slice,
+                item.status.as_str(),
+                "recovery.item.escalated",
+            )
         }
         "acknowledge" | "in_progress" | "waiting_external" | "resolve" | "reopen" => {
             let Some((pre, target)) = recovery::allowed_pre_states(action) else {
@@ -1625,7 +1626,10 @@ pub(crate) async fn recovery_metrics_value(
         }));
 
         let mut cost_map = Map::new();
-        cost_map.insert("provider".to_owned(), json!(display_provider(&row.provider)));
+        cost_map.insert(
+            "provider".to_owned(),
+            json!(display_provider(&row.provider)),
+        );
         cost_map.insert("model".to_owned(), json!(row.model));
         cost_map.insert("usd".to_owned(), json_number(row.usd));
         cost_map.insert("tokens".to_owned(), json_number(row.tokens));
@@ -1720,15 +1724,17 @@ pub(crate) async fn recovery_metrics_value(
     } else {
         Value::Null
     };
-    let (first_action_avg, first_action_p95) =
-        if first_action.sample_size > 0 && first_action.avg_seconds >= 0.0 && first_action.p95_seconds >= 0.0 {
-            (
-                json_number(first_action.avg_seconds),
-                json_number(first_action.p95_seconds),
-            )
-        } else {
-            (Value::Null, Value::Null)
-        };
+    let (first_action_avg, first_action_p95) = if first_action.sample_size > 0
+        && first_action.avg_seconds >= 0.0
+        && first_action.p95_seconds >= 0.0
+    {
+        (
+            json_number(first_action.avg_seconds),
+            json_number(first_action.p95_seconds),
+        )
+    } else {
+        (Value::Null, Value::Null)
+    };
     first_action_metric.insert("unit".to_owned(), json!("seconds"));
     first_action_metric.insert("sampleSize".to_owned(), json!(first_action.sample_size));
     first_action_metric.insert("avgSeconds".to_owned(), first_action_avg);
@@ -1902,7 +1908,8 @@ pub(crate) async fn failure_clusters_value(
     let failed_nodes = db_rec::list_failed_run_node_samples(pool, org_id, since).await?;
 
     let zero_time = chrono::DateTime::from_timestamp(0, 0).unwrap();
-    let mut samples: Vec<FailureSample> = Vec::with_capacity(dead_letters.len() + failed_nodes.len());
+    let mut samples: Vec<FailureSample> =
+        Vec::with_capacity(dead_letters.len() + failed_nodes.len());
     for row in dead_letters {
         let mut sample = FailureSample {
             source: "dead_letter",
@@ -1946,7 +1953,8 @@ pub(crate) async fn failure_clusters_value(
     }
 
     // Serialize clusters preserving struct field order inside an alphabetical map envelope.
-    let clusters_raw = serde_json::value::to_raw_value(&clusters).unwrap_or_else(|_| raw_or_null(None));
+    let clusters_raw =
+        serde_json::value::to_raw_value(&clusters).unwrap_or_else(|_| raw_or_null(None));
     Ok(json!({
         "clusters": clusters_raw,
         "totalSamples": total_samples,

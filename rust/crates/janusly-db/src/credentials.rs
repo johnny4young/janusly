@@ -372,10 +372,7 @@ pub async fn insert_audit_log_row_tx(
     Ok(())
 }
 
-pub async fn insert_audit_log_row(
-    pool: &PgPool,
-    row: NewAuditLog<'_>,
-) -> Result<(), sqlx::Error> {
+pub async fn insert_audit_log_row(pool: &PgPool, row: NewAuditLog<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
         INSERT INTO audit_logs (id, org_id, user_id, action, target_type, target_id, metadata, created_at)

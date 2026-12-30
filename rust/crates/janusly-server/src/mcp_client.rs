@@ -7,20 +7,19 @@ use std::time::Duration;
 use chrono::Utc;
 use http::Method;
 use janusly_core::hookwire::{
-    changed_mcp_definition_parts, lookup_env_ref, mcp_allowed_commands_set,
+    DiscoveredMcpTool, changed_mcp_definition_parts, lookup_env_ref, mcp_allowed_commands_set,
     mcp_tool_definition_sha256, parse_mcp_env_refs, validate_mcp_transport_url,
-    DiscoveredMcpTool,
 };
 use janusly_core::orgconfig::{get_definition, resolve_one, scrub_secret_shapes};
-use janusly_db::credentials::{insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row_tx};
 use janusly_db::mcp::{self as db_mcp, McpConnectionRow, UpsertMcpToolDescriptorParams};
 use janusly_db::workflow_meta as db_meta;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
-use crate::outbound_http::{fetch_http_target, FetchOptions};
+use crate::outbound_http::{FetchOptions, fetch_http_target};
 
 const MAX_DISCOVERY_TOOLS: usize = 200;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -88,8 +87,8 @@ fn resolve_connection_env_refs(conn: &McpConnectionRow) -> Result<HashMap<String
         .as_ref()
         .and_then(|j| serde_json::to_vec(&j.0).ok())
         .unwrap_or_default();
-    let refs = parse_mcp_env_refs(&raw)
-        .map_err(|_| "mcp credential references invalid".to_owned())?;
+    let refs =
+        parse_mcp_env_refs(&raw).map_err(|_| "mcp credential references invalid".to_owned())?;
     let mut resolved = HashMap::with_capacity(refs.len());
     for (key, env_ref) in refs {
         let value = lookup_env_ref(&env_ref.name).map_err(|err| format!("{err} for {key}"))?;
@@ -98,12 +97,7 @@ fn resolve_connection_env_refs(conn: &McpConnectionRow) -> Result<HashMap<String
     Ok(resolved)
 }
 
-async fn set_connection_status(
-    pool: &PgPool,
-    conn: &McpConnectionRow,
-    status: &str,
-    reason: &str,
-) {
+async fn set_connection_status(pool: &PgPool, conn: &McpConnectionRow, status: &str, reason: &str) {
     let reason_opt = (!reason.is_empty()).then_some(reason);
     let _ = db_mcp::set_mcp_connection_status(
         pool,
@@ -339,8 +333,7 @@ fn extract_tools_from_rpc_body(body: &[u8]) -> Result<Vec<DiscoveredMcpTool>, St
     if let Ok(val) = serde_json::from_slice::<Value>(body) {
         return parse_tools_list_envelope(&val);
     }
-    let text =
-        std::str::from_utf8(body).map_err(|_| "invalid mcp response encoding".to_owned())?;
+    let text = std::str::from_utf8(body).map_err(|_| "invalid mcp response encoding".to_owned())?;
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(data) = trimmed.strip_prefix("data:")
@@ -378,8 +371,7 @@ async fn discover_stdio(
     if command.is_empty() {
         return Err("mcp stdio connection has no command".to_owned());
     }
-    let allowlist_csv =
-        load_mcp_org_string(pool, &conn.org_id, "mcp.clientCommandAllowlist").await;
+    let allowlist_csv = load_mcp_org_string(pool, &conn.org_id, "mcp.clientCommandAllowlist").await;
     let allowed = mcp_allowed_commands_set(&allowlist_csv);
     if !allowed.get(&command).copied().unwrap_or(false) {
         return Err("mcp_sandbox_command_rejected: command not in the stdio allowlist".to_owned());
@@ -472,7 +464,9 @@ fn discover_stdio_blocking(
         }))
         .unwrap_or_default();
         writeln!(stdin, "{init_line}").map_err(|e| format!("stdio write failed: {e}"))?;
-        stdin.flush().map_err(|e| format!("stdio flush failed: {e}"))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("stdio flush failed: {e}"))?;
 
         let _ = read_jsonrpc_response_sync(&mut reader, 1)?;
 
@@ -490,7 +484,9 @@ fn discover_stdio_blocking(
         }))
         .unwrap_or_default();
         writeln!(stdin, "{list_line}").map_err(|e| format!("stdio write failed: {e}"))?;
-        stdin.flush().map_err(|e| format!("stdio flush failed: {e}"))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("stdio flush failed: {e}"))?;
 
         let list_resp = read_jsonrpc_response_sync(&mut reader, 2)?;
         parse_tools_list_envelope(&list_resp)
@@ -685,7 +681,7 @@ pub async fn execute_mcp_tool(
                 false,
                 "",
                 format!("MCP connection '{}' not found", call.connection_alias),
-            )
+            );
         }
         Err(_) => return fail("", false, "", "MCP connection lookup failed".to_owned()),
     };
@@ -754,11 +750,25 @@ pub async fn execute_mcp_tool(
 
     let call_res = match conn.transport.as_str() {
         "http" | "streamable_http" | "sse" => {
-            call_tool_http(&conn, &call.tool_name, &call.input, &resolved_env, timeout_ms).await
+            call_tool_http(
+                &conn,
+                &call.tool_name,
+                &call.input,
+                &resolved_env,
+                timeout_ms,
+            )
+            .await
         }
         "stdio" => {
-            call_tool_stdio(pool, &conn, &call.tool_name, &call.input, &resolved_env, timeout_ms)
-                .await
+            call_tool_stdio(
+                pool,
+                &conn,
+                &call.tool_name,
+                &call.input,
+                &resolved_env,
+                timeout_ms,
+            )
+            .await
         }
         other => Err((String::new(), format!("unsupported MCP transport: {other}"))),
     };
@@ -802,7 +812,10 @@ async fn call_tool_http(
             "application/json, text/event-stream".to_owned(),
         ),
     ];
-    if let Some(token) = resolved_env.get("AUTHORIZATION").or_else(|| resolved_env.get("MCP_TOKEN")) {
+    if let Some(token) = resolved_env
+        .get("AUTHORIZATION")
+        .or_else(|| resolved_env.get("MCP_TOKEN"))
+    {
         let val = if token.to_ascii_lowercase().starts_with("bearer ") {
             token.clone()
         } else {
@@ -922,8 +935,7 @@ async fn call_tool_stdio(
             "mcp stdio connection has no command".to_owned(),
         ));
     }
-    let allowlist_csv =
-        load_mcp_org_string(pool, &conn.org_id, "mcp.clientCommandAllowlist").await;
+    let allowlist_csv = load_mcp_org_string(pool, &conn.org_id, "mcp.clientCommandAllowlist").await;
     let allowed = mcp_allowed_commands_set(&allowlist_csv);
     if !allowed.get(&command).copied().unwrap_or(false) {
         return Err((
@@ -1027,7 +1039,9 @@ fn call_tool_stdio_blocking(
         }))
         .unwrap_or_default();
         writeln!(stdin, "{init_line}").map_err(|e| format!("stdio write failed: {e}"))?;
-        stdin.flush().map_err(|e| format!("stdio flush failed: {e}"))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("stdio flush failed: {e}"))?;
         let _ = read_jsonrpc_response_sync(&mut reader, 1)?;
 
         let call_line = serde_json::to_string(&json!({
@@ -1038,7 +1052,9 @@ fn call_tool_stdio_blocking(
         }))
         .unwrap_or_default();
         writeln!(stdin, "{call_line}").map_err(|e| format!("stdio write failed: {e}"))?;
-        stdin.flush().map_err(|e| format!("stdio flush failed: {e}"))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("stdio flush failed: {e}"))?;
         let resp = read_jsonrpc_response_sync(&mut reader, 2)?;
         if let Some(err_obj) = resp.get("error") {
             return Err(err_obj
@@ -1085,13 +1101,22 @@ mod tests {
     fn mcp_http_headers_allowlist_only_auth_env_keys() {
         let mut env = HashMap::new();
         env.insert("MCP_TOKEN".to_owned(), "secret-tok".to_owned());
-        env.insert("DATABASE_URL".to_owned(), "postgres://should-not-leak".to_owned());
+        env.insert(
+            "DATABASE_URL".to_owned(),
+            "postgres://should-not-leak".to_owned(),
+        );
         env.insert("X-Custom-Leak".to_owned(), "nope".to_owned());
         let headers = build_mcp_http_headers(&env);
-        assert!(headers
-            .iter()
-            .any(|(k, v)| k == "Authorization" && v == "Bearer secret-tok"));
-        assert!(!headers.iter().any(|(k, _)| k == "DATABASE_URL" || k == "X-Custom-Leak"));
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k == "Authorization" && v == "Bearer secret-tok")
+        );
+        assert!(
+            !headers
+                .iter()
+                .any(|(k, _)| k == "DATABASE_URL" || k == "X-Custom-Leak")
+        );
     }
 
     #[test]

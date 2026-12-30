@@ -128,7 +128,8 @@ impl WebDist {
         if EMBEDDED_WEB_DIST.is_empty() {
             return None;
         }
-        let mut raw_files: HashMap<String, Vec<u8>> = HashMap::with_capacity(EMBEDDED_WEB_DIST.len());
+        let mut raw_files: HashMap<String, Vec<u8>> =
+            HashMap::with_capacity(EMBEDDED_WEB_DIST.len());
         for (name, bytes) in EMBEDDED_WEB_DIST {
             raw_files.insert((*name).to_owned(), (*bytes).to_vec());
         }
@@ -145,7 +146,6 @@ impl WebDist {
     }
 
     fn from_raw_map(raw_files: HashMap<String, Vec<u8>>) -> Self {
-
         let mut indexed: HashMap<String, IndexedAsset> = HashMap::new();
         for (name, bytes) in &raw_files {
             if name.ends_with(".br") || name.ends_with(".gz") {
@@ -215,7 +215,10 @@ impl WebDist {
         if matches!(first_seg, "api" | "internal" | "v1") {
             return Response::builder()
                 .status(StatusCode::NOT_FOUND)
-                .header(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"))
+                .header(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/plain; charset=utf-8"),
+                )
                 .body(Body::from("404 page not found\n"))
                 .expect("404 response");
         }
@@ -260,9 +263,18 @@ fn serve_asset(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let mut builder = Response::builder()
-        .header(header::CONTENT_TYPE, HeaderValue::from_static(asset.content_type))
-        .header(header::CACHE_CONTROL, HeaderValue::from_static(cache_control))
-        .header(header::ETAG, HeaderValue::from_str(&blob.etag).unwrap_or_else(|_| HeaderValue::from_static("\"\"")));
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(asset.content_type),
+        )
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        )
+        .header(
+            header::ETAG,
+            HeaderValue::from_str(&blob.etag).unwrap_or_else(|_| HeaderValue::from_static("\"\"")),
+        );
     if !available.is_empty() {
         builder = builder.header(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }

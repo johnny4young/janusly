@@ -1,40 +1,40 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
-use axum::http::{header, HeaderMap, Method, Response, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, Response, StatusCode, Uri, header};
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::runstart::{
+    CODE_ADHOC_DISABLED, CODE_CIRCUIT_PAUSED, CODE_IDEMPOTENCY_MISMATCH, CODE_NOT_PRODUCTION_READY,
+    CODE_UPSTREAM_DEGRADED, CODE_VALIDATION_FAILED, CODE_VERSION_MISMATCH, CODE_WORKFLOW_PAUSED,
+    DRAFT_STAND_INS_MAX_BYTES, REPLAY_LAB_OVERRIDE_MAX_BYTES, RerunNodeSnapshot, RerunPlan,
+    RerunRejection, WORKFLOW_STATUS_PAUSED_MANUAL, WORKFLOW_STATUS_PAUSED_UPSTREAM,
     apply_rerun_override, draft_pin_allowed, draft_test_idempotency_key, is_terminal_run_status,
-    plan_rerun, rerun_idempotency_key, RerunNodeSnapshot, RerunPlan, RerunRejection,
-    CODE_ADHOC_DISABLED, CODE_CIRCUIT_PAUSED, CODE_IDEMPOTENCY_MISMATCH,
-    CODE_NOT_PRODUCTION_READY, CODE_UPSTREAM_DEGRADED, CODE_VALIDATION_FAILED,
-    CODE_VERSION_MISMATCH, CODE_WORKFLOW_PAUSED, DRAFT_STAND_INS_MAX_BYTES,
-    REPLAY_LAB_OVERRIDE_MAX_BYTES, WORKFLOW_STATUS_PAUSED_MANUAL, WORKFLOW_STATUS_PAUSED_UPSTREAM,
+    plan_rerun, rerun_idempotency_key,
 };
 use janusly_core::system_ops::redact_sensitive_keys;
-use janusly_core::workflow::{parse_workflow, Workflow};
+use janusly_core::workflow::{Workflow, parse_workflow};
 use janusly_core::workflow_validate::{
     contract_field, validate_workflow, validate_workflow_stored,
 };
 use janusly_db::authoring as db_auth;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::run_lifecycle as db_rl;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::authenticate_and_gate;
 use crate::run_engine::{
+    CancelRunError, DraftTestSpec, ResumeRunError, ResumeWorkflowError, StartAdmissionRequest,
+    StartFailure, TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED, ToolApprovalError,
     admit_and_start_run, cancel_run_with_result, check_rerun_child_decisions, decide_tool_approval,
     resolve_workflow_version_binding, resume_run_as, resume_workflow, run_snapshot_from_input_json,
-    CancelRunError, DraftTestSpec, ResumeRunError, ResumeWorkflowError, StartAdmissionRequest,
-    StartFailure, ToolApprovalError, TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED,
 };
 use crate::{AppState, RequestId};
 
@@ -55,7 +55,10 @@ const WORKFLOWS_WRITE_GATE: RouteGate = RouteGate {
 };
 
 fn is_person_mode(mode: Mode) -> bool {
-    matches!(mode, Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession)
+    matches!(
+        mode,
+        Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession
+    )
 }
 
 fn approval_actor_id(ctx: &AuthContext) -> String {
@@ -182,7 +185,12 @@ pub(crate) fn map_start_failure(err: StartFailure) -> OpResult {
             let msg = format!("Workflow input validation failed: {}", errs.join("; "));
             let mut params = Map::new();
             params.insert("errors".to_owned(), json!(errs));
-            OpResult::error(StatusCode::BAD_REQUEST, "runs_input_invalid", msg, Some(params))
+            OpResult::error(
+                StatusCode::BAD_REQUEST,
+                "runs_input_invalid",
+                msg,
+                Some(params),
+            )
         }
         StartFailure::RerunSourceOpen => OpResult::error(
             StatusCode::CONFLICT,
@@ -421,12 +429,12 @@ pub async fn start_run_unversioned(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     match start_run_core(&state, &ctx, &headers, body).await {
         Ok(res) => write_unversioned(res),
         Err((res, retry)) => with_retry_after(write_unversioned(res), retry),
@@ -441,12 +449,12 @@ pub async fn start_run_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     match start_run_core(&state, &ctx, &headers, body).await {
         Ok(res) => write_versioned(&req_id, res),
         Err((res, retry)) => with_retry_after(write_versioned(&req_id, res), retry),
@@ -634,12 +642,12 @@ pub async fn post_decide_tool_approval(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -729,8 +737,8 @@ pub async fn post_decide_tool_approval(
     };
 
     if !replayed {
-        let self_approved = status == TOOL_APPROVAL_APPROVED
-            && row.requester_ids.iter().any(|r| r == &ctx.user_id);
+        let self_approved =
+            status == TOOL_APPROVAL_APPROVED && row.requester_ids.iter().any(|r| r == &ctx.user_id);
         let action = format!("tool_approval.{status}");
         write_audit(
             pool,
@@ -966,17 +974,14 @@ async fn replay_event_core(
         }
         Err(_) => return Ok(OpResult::internal_error()),
     }
-    let Some(event_row) = (match db_rl::get_workflow_trigger_event(
-        pool,
-        &ctx.org_id,
-        workflow_id,
-        trigger_event_id,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return Ok(OpResult::internal_error()),
-    }) else {
+    let Some(event_row) =
+        (match db_rl::get_workflow_trigger_event(pool, &ctx.org_id, workflow_id, trigger_event_id)
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return Ok(OpResult::internal_error()),
+        })
+    else {
         return Ok(OpResult::error(
             StatusCode::NOT_FOUND,
             "trigger_event_not_found",
@@ -1143,12 +1148,12 @@ pub async fn replay_event_unversioned(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     match replay_event_core(&state, &ctx, &workflow_id, body).await {
         Ok(res) => write_unversioned(res),
         Err((res, retry)) => with_retry_after(write_unversioned(res), retry),
@@ -1164,12 +1169,12 @@ pub async fn replay_event_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     match replay_event_core(&state, &ctx, &workflow_id, body).await {
         Ok(res) => write_versioned(&req_id, res),
         Err((res, retry)) => with_retry_after(write_versioned(&req_id, res), retry),
@@ -1304,12 +1309,12 @@ pub async fn resume_run_unversioned(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(resume_run_core(&state, &ctx, body).await)
 }
 
@@ -1321,12 +1326,12 @@ pub async fn resume_run_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_versioned(&req_id, resume_run_core(&state, &ctx, body).await)
 }
 
@@ -1698,12 +1703,12 @@ pub async fn post_draft_test(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     match draft_test_core(&state, &ctx, &headers, body).await {
         Ok(res) => write_unversioned(res),
         Err((res, retry)) => with_retry_after(write_unversioned(res), retry),
@@ -1931,7 +1936,11 @@ async fn rerun_preview_core(state: &AppState, ctx: &AuthContext, body: Body) -> 
     };
 
     let mut input = json!({});
-    if let Some(node) = prepared.original.nodes.iter().find(|n| n.id == parsed.node_id)
+    if let Some(node) = prepared
+        .original
+        .nodes
+        .iter()
+        .find(|n| n.id == parsed.node_id)
         && !node.config.is_empty()
     {
         input = redact_sensitive_keys(&Value::Object(node.config.clone()));
@@ -1954,12 +1963,12 @@ pub async fn post_rerun_preview(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(rerun_preview_core(&state, &ctx, body).await)
 }
 
@@ -2120,12 +2129,12 @@ pub async fn post_rerun(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     match rerun_start_core(&state, &ctx, &headers, body).await {
         Ok(res) => write_unversioned(res),
         Err((res, retry)) => with_retry_after(write_unversioned(res), retry),

@@ -16,23 +16,23 @@ use janusly_core::upstream_feed::{is_degraded_status, parse_feed};
 use janusly_core::wire::format_rfc3339_nano;
 use janusly_core::workflow::parse_workflow;
 use janusly_db::background_loops as db_bg;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::dag_worker::{self as db_dw, ClaimedNodeRow};
 use janusly_db::run_lifecycle as db_rl;
 use janusly_db::workflow_meta as db_meta;
-use serde_json::{json, Value};
-use sqlx::postgres::PgListener;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::postgres::PgListener;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use crate::ai_runtime::{memory_commit, memory_enabled, MemoryCommitInput};
+use crate::ai_runtime::{MemoryCommitInput, memory_commit, memory_enabled};
 use crate::dag_engine::DagEngine;
-use crate::outbound_http::{fetch_http_target, FetchOptions};
+use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::run_engine::{
-    deliver_parent_notifications, redrive_dead_letter_with_options, start_run, RawStartInput,
-    RedriveOptions,
+    RawStartInput, RedriveOptions, deliver_parent_notifications, redrive_dead_letter_with_options,
+    start_run,
 };
 
 const GATE_NOTIFY_CHANNEL: &str = "janusly_agent_gate";
@@ -81,10 +81,7 @@ impl SweepHealthRegistry {
     }
 
     pub fn snapshot(&self) -> HashMap<String, SweepStatus> {
-        self.inner
-            .lock()
-            .map(|m| m.clone())
-            .unwrap_or_default()
+        self.inner.lock().map(|m| m.clone()).unwrap_or_default()
     }
 }
 
@@ -329,24 +326,19 @@ impl BackgroundSupervisor {
         );
 
         // 7. Schedule sweep
-        sup.spawn_periodic(
-            "schedule",
-            Duration::from_secs(15),
-            shutdown_rx.clone(),
-            {
-                let p = worker_pool.clone();
-                let sw = sweeps.clone();
-                move || {
-                    let p = p.clone();
-                    let sw = sw.clone();
-                    async move {
-                        let started = Instant::now();
-                        let res = sweep_due_schedules_once(&p).await;
-                        sw.record_pass("schedule", started, res.err().as_deref());
-                    }
+        sup.spawn_periodic("schedule", Duration::from_secs(15), shutdown_rx.clone(), {
+            let p = worker_pool.clone();
+            let sw = sweeps.clone();
+            move || {
+                let p = p.clone();
+                let sw = sw.clone();
+                async move {
+                    let started = Instant::now();
+                    let res = sweep_due_schedules_once(&p).await;
+                    sw.record_pass("schedule", started, res.err().as_deref());
                 }
-            },
-        );
+            }
+        });
 
         // 8. Auto-healing sweep
         sup.spawn_periodic(
@@ -401,7 +393,9 @@ impl BackgroundSupervisor {
                     let sw = sw.clone();
                     async move {
                         let started = Instant::now();
-                        let res = sweep_memory_consent_purges_once(&p, memory_purge_delay_from_env()).await;
+                        let res =
+                            sweep_memory_consent_purges_once(&p, memory_purge_delay_from_env())
+                                .await;
                         sw.record_pass("memory-consent-purge", started, res.err().as_deref());
                     }
                 }
@@ -546,6 +540,31 @@ impl BackgroundSupervisor {
             }
         }
     }
+
+    /// Signals every supervised loop to stop, waits up to `timeout` for graceful drain,
+    /// and aborts any remaining handles before returning so detached tasks never touch closed pools.
+    pub async fn shutdown_with_timeout(self, timeout: Duration) {
+        let _ = self.shutdown_tx.send(true);
+        let deadline = tokio::time::Instant::now() + timeout;
+        for (name, mut handle) in self.handles {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                tracing::warn!(loop_name = %name, "shutdown drain timeout elapsed; aborting loop");
+                handle.abort();
+                continue;
+            }
+            match tokio::time::timeout(remaining, &mut handle).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!(loop_name = %name, error = %err, "supervised loop join error on shutdown");
+                }
+                Err(_) => {
+                    tracing::warn!(loop_name = %name, "shutdown drain timeout elapsed; aborting loop");
+                    handle.abort();
+                }
+            }
+        }
+    }
 }
 
 /* ------------------------ Config Helpers ---------------------------------- */
@@ -626,32 +645,30 @@ pub async fn sweep_due_schedules_once(pool: &PgPool) -> Result<(usize, usize), S
             dropped += 1;
             continue;
         };
-        let Some(next) = cron::next_fires(&entry.cron_expression, now, 1).into_iter().next() else {
+        let Some(next) = cron::next_fires(&entry.cron_expression, now, 1)
+            .into_iter()
+            .next()
+        else {
             let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
             dropped += 1;
             continue;
         };
 
         // Check workflow active & non-deleted; paused workflows drop the tick loudly.
-        let wf_state = db_bg::get_workflow_state_for_schedule(pool, &entry.org_id, &entry.workflow_id)
-            .await
-            .map_err(|e| format!("read schedule workflow state: {e}"))?;
+        let wf_state =
+            db_bg::get_workflow_state_for_schedule(pool, &entry.org_id, &entry.workflow_id)
+                .await
+                .map_err(|e| format!("read schedule workflow state: {e}"))?;
         let Some(wf_state) = wf_state else {
             let _ = db_bg::disable_schedule_entry(pool, &entry.id).await;
             dropped += 1;
             continue;
         };
         if wf_state.deleted_at.is_some() || wf_state.status != "active" {
-            let advanced = db_bg::advance_schedule_entry(
-                pool,
-                &entry.id,
-                next,
-                now,
-                "",
-                entry.claimed_due_at,
-            )
-            .await
-            .unwrap_or(0);
+            let advanced =
+                db_bg::advance_schedule_entry(pool, &entry.id, next, now, "", entry.claimed_due_at)
+                    .await
+                    .unwrap_or(0);
             if advanced > 0 {
                 let audit_id = Uuid::new_v4().to_string();
                 let meta = json!({
@@ -950,7 +967,9 @@ pub async fn run_retention_sweep_once(
             .filter(|d| *d >= 1)
             .unwrap_or(default_days.max(1));
         let cutoff = Utc::now() - ChronoDuration::days(days);
-        if let Ok(n) = db_bg::purge_expired_soft_deleted_workflows_for_org(pool, &org_id, cutoff).await {
+        if let Ok(n) =
+            db_bg::purge_expired_soft_deleted_workflows_for_org(pool, &org_id, cutoff).await
+        {
             counts.workflows_purged += n;
         }
     }
@@ -977,7 +996,8 @@ pub async fn sweep_memory_consent_purges_once(
     pool: &PgPool,
     delay: Duration,
 ) -> Result<usize, String> {
-    let cutoff = Utc::now() - ChronoDuration::from_std(delay).unwrap_or_else(|_| ChronoDuration::days(7));
+    let cutoff =
+        Utc::now() - ChronoDuration::from_std(delay).unwrap_or_else(|_| ChronoDuration::days(7));
     let orgs = db_bg::list_memory_consent_revoked_orgs(pool, cutoff)
         .await
         .map_err(|e| format!("list revoked memory orgs: {e}"))?;
@@ -1042,7 +1062,8 @@ pub async fn process_run_summary_memory_once(pool: &PgPool) -> Result<bool, Stri
             return Ok(true);
         }
         Err(_) => {
-            let delay = (1u64 << (job.attempts.saturating_sub(1).clamp(0, 8) as u32)).min(300) as f64;
+            let delay =
+                (1u64 << (job.attempts.saturating_sub(1).clamp(0, 8) as u32)).min(300) as f64;
             let _ = db_bg::retry_run_summary_memory_job(
                 pool,
                 &job.org_id,
@@ -1151,7 +1172,10 @@ fn fit_linear_calibration(samples: &[(f64, bool)]) -> Option<(f64, f64, f64)> {
     }
     let n = samples.len() as f64;
     let sum_x: f64 = samples.iter().map(|(x, _)| *x).sum();
-    let sum_y: f64 = samples.iter().map(|(_, y)| if *y { 1.0 } else { 0.0 }).sum();
+    let sum_y: f64 = samples
+        .iter()
+        .map(|(_, y)| if *y { 1.0 } else { 0.0 })
+        .sum();
     let mean_x = sum_x / n;
     let mean_y = sum_y / n;
     let mut num = 0.0;

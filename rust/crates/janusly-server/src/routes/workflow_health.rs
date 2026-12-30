@@ -7,21 +7,20 @@ use chrono::{Duration as ChronoDuration, Utc};
 use janusly_core::orgconfig::json_number;
 use janusly_core::rbac::Role;
 use janusly_core::secretstore::CredentialMasterKeyRing;
-use janusly_core::signature::{normalize_json, SignatureContext};
+use janusly_core::signature::{SignatureContext, normalize_json};
 use janusly_core::workflow::{
-    check_workflow_readiness, compute_health_score_value, merge_readiness_issues,
+    HealthSignals, MIN_RUNS_FOR_DELTA, ReadinessIssue, ReadinessOptions, ReadinessResult, Workflow,
+    WorkflowSlo, check_workflow_readiness, compute_health_score_value, merge_readiness_issues,
     parse_integer_number, parse_persisted_workflow_slo, parse_workflow, workflow_health_facts,
-    HealthSignals, ReadinessIssue, ReadinessOptions, ReadinessResult, Workflow, WorkflowSlo,
-    MIN_RUNS_FOR_DELTA,
 };
 use janusly_db::credentials as db_cred;
 use janusly_db::system_ops as db_sys;
 use janusly_db::workflow_health as db_wh;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::credentials::{has_credential_secret_ref, parse_mcp_env_refs};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
@@ -125,30 +124,26 @@ async fn credential_readiness_issues(
     }
 
     let mut issues = Vec::new();
-    let push_issue = |issues: &mut Vec<ReadinessIssue>,
-                      node_ids: &[String],
-                      message: &str,
-                      suggestion: &str| {
-        for node_id in node_ids {
-            issues.push(ReadinessIssue {
-                code: "credential_missing".to_owned(),
-                severity: "warn".to_owned(),
-                message: message.to_owned(),
-                node_id: Some(node_id.clone()),
-                edge_id: None,
-                suggestion: Some(suggestion.to_owned()),
-            });
-        }
-    };
+    let push_issue =
+        |issues: &mut Vec<ReadinessIssue>, node_ids: &[String], message: &str, suggestion: &str| {
+            for node_id in node_ids {
+                issues.push(ReadinessIssue {
+                    code: "credential_missing".to_owned(),
+                    severity: "warn".to_owned(),
+                    message: message.to_owned(),
+                    node_id: Some(node_id.clone()),
+                    edge_id: None,
+                    suggestion: Some(suggestion.to_owned()),
+                });
+            }
+        };
 
     if !credential_refs.is_empty() {
         let rows = db_cred::list_credentials(pool, org_id)
             .await
             .map_err(|e| e.to_string())?;
-        let by_name: HashMap<String, String> = rows
-            .into_iter()
-            .map(|r| (r.name, r.secret_ref))
-            .collect();
+        let by_name: HashMap<String, String> =
+            rows.into_iter().map(|r| (r.name, r.secret_ref)).collect();
         for (name, node_ids) in &credential_refs {
             let Some(secret_ref) = by_name.get(name) else {
                 push_issue(
@@ -165,9 +160,7 @@ async fn credential_readiness_issues(
                 push_issue(
                     &mut issues,
                     node_ids,
-                    &format!(
-                        "Credential \"{name}\" has no resolvable secret in this environment."
-                    ),
+                    &format!("Credential \"{name}\" has no resolvable secret in this environment."),
                     "Verify the credential has an active managed value or a resolvable legacy environment reference before the run starts.",
                 );
             }

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::redirect::Policy;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -58,12 +58,7 @@ impl SupabaseVerifier {
         }
     }
 
-    pub async fn verify(
-        &self,
-        base_url: &str,
-        api_key: &str,
-        token: &str,
-    ) -> Option<SupabaseUser> {
+    pub async fn verify(&self, base_url: &str, api_key: &str, token: &str) -> Option<SupabaseUser> {
         if base_url.is_empty() || api_key.is_empty() || token.is_empty() {
             return None;
         }
@@ -131,12 +126,7 @@ impl SupabaseVerifier {
         result
     }
 
-    async fn fetch_user(
-        &self,
-        base_url: &str,
-        api_key: &str,
-        token: &str,
-    ) -> Option<SupabaseUser> {
+    async fn fetch_user(&self, base_url: &str, api_key: &str, token: &str) -> Option<SupabaseUser> {
         let url = format!("{}/auth/v1/user", base_url.trim_end_matches('/'));
         let mut res = self
             .client

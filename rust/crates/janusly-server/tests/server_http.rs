@@ -2,20 +2,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::header;
 use axum::http::{Method, Request, Response, StatusCode};
 use axum::routing::get;
-use axum::Router;
 use http_body_util::BodyExt;
 use janusly_core::headers::{
-    BrowserHeadersPolicy, ALLOW_HEADERS_VALUE, ALLOW_METHODS_VALUE, EXPOSE_HEADERS_VALUE,
+    ALLOW_HEADERS_VALUE, ALLOW_METHODS_VALUE, BrowserHeadersPolicy, EXPOSE_HEADERS_VALUE,
     X_REQUEST_ID,
 };
 use janusly_server::routes::status_page::StatusPageCache;
 use janusly_server::routes::system_ops::QueueHealthCache;
 use janusly_server::stream_hub::StreamHub;
-use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
+use janusly_server::{AppState, DEFAULT_READINESS_TIMEOUT, ReadinessProbe, build_router};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tower::ServiceExt;
@@ -74,8 +74,14 @@ async fn healthz_and_readyz_match_operational_contract() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(res.headers().get(header::CONTENT_TYPE).unwrap(), "application/json");
-        assert_eq!(res.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+        assert_eq!(
+            res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_eq!(
+            res.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&bytes[..], br#"{"ok":true}"#);
     }
@@ -89,22 +95,31 @@ async fn healthz_and_readyz_match_operational_contract() {
         DEFAULT_READINESS_TIMEOUT,
     ));
     let res = fail_app
-        .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(res.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&bytes[..], br#"{"ok":false}"#);
 
     // Missing probe fails closed.
-    let closed_app = build_router(test_state(
-        dev_policy(),
-        None,
-        DEFAULT_READINESS_TIMEOUT,
-    ));
+    let closed_app = build_router(test_state(dev_policy(), None, DEFAULT_READINESS_TIMEOUT));
     let res = closed_app
-        .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -123,7 +138,12 @@ async fn healthz_and_readyz_match_operational_contract() {
     ));
     let started = Instant::now();
     let res = timeout_app
-        .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert!(started.elapsed() < Duration::from_millis(300));
@@ -134,11 +154,7 @@ async fn healthz_and_readyz_match_operational_contract() {
 
 #[tokio::test]
 async fn preflight_options_answers_204_with_exact_cors_dict() {
-    let app = build_router(test_state(
-        dev_policy(),
-        None,
-        DEFAULT_READINESS_TIMEOUT,
-    ));
+    let app = build_router(test_state(dev_policy(), None, DEFAULT_READINESS_TIMEOUT));
 
     let res = app
         .oneshot(
@@ -225,7 +241,12 @@ async fn supabase_verifier_refuses_redirects_and_caches_valid_users() {
 
     // Redirects must be rejected outright without following Location.
     let redir_url = format!("{}redir", base.as_str());
-    assert!(verifier.verify(&redir_url, "srv-key", "tok-1").await.is_none());
+    assert!(
+        verifier
+            .verify(&redir_url, "srv-key", "tok-1")
+            .await
+            .is_none()
+    );
 
     // Valid response lowercases email and caches across repeated lookups.
     let ok_url = format!("{}ok", base.as_str());

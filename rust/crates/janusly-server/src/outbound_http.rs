@@ -3,13 +3,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use http::header::{HeaderMap, HeaderName, HeaderValue, LOCATION};
 use http::Method;
+use http::header::{HeaderMap, HeaderName, HeaderValue, LOCATION};
 use janusly_core::ssrf::{
-    is_private_hostname, is_private_ip, normalize_hostname, same_origin, validate_target_url,
-    OutboundHttpError, DEFAULT_HTTP_MAX_REDIRECTS, DEFAULT_HTTP_MAX_RESPONSE_BYTES,
-    DEFAULT_HTTP_TIMEOUT_MS, MAX_HTTP_MAX_REDIRECTS, MAX_HTTP_MAX_RESPONSE_BYTES,
-    MAX_HTTP_TIMEOUT_MS, MAX_PINNED_IPS,
+    DEFAULT_HTTP_MAX_REDIRECTS, DEFAULT_HTTP_MAX_RESPONSE_BYTES, DEFAULT_HTTP_TIMEOUT_MS,
+    MAX_HTTP_MAX_REDIRECTS, MAX_HTTP_MAX_RESPONSE_BYTES, MAX_HTTP_TIMEOUT_MS, MAX_PINNED_IPS,
+    OutboundHttpError, is_private_hostname, is_private_ip, normalize_hostname, same_origin,
+    validate_target_url,
 };
 use reqwest::redirect::Policy;
 use reqwest::tls;
@@ -322,20 +322,23 @@ async fn resolve_and_pin(
                 "HTTP target is private and blocked: {raw_host}"
             )));
         }
-        return Ok(Some((raw_lower, normalized, vec![SocketAddr::new(ip, port)])));
+        return Ok(Some((
+            raw_lower,
+            normalized,
+            vec![SocketAddr::new(ip, port)],
+        )));
     }
 
-    let ips = match tokio::time::timeout(remaining, (policy.resolver)(normalized.clone(), port))
-        .await
-    {
-        Ok(Ok(list)) => list,
-        Ok(Err(_)) => {
-            return Err(OutboundHttpError::DnsFailure(format!(
-                "HTTP target did not resolve to any address: {raw_host}"
-            )));
-        }
-        Err(_) => return Err(OutboundHttpError::Timeout(timeout_ms)),
-    };
+    let ips =
+        match tokio::time::timeout(remaining, (policy.resolver)(normalized.clone(), port)).await {
+            Ok(Ok(list)) => list,
+            Ok(Err(_)) => {
+                return Err(OutboundHttpError::DnsFailure(format!(
+                    "HTTP target did not resolve to any address: {raw_host}"
+                )));
+            }
+            Err(_) => return Err(OutboundHttpError::Timeout(timeout_ms)),
+        };
 
     if ips.iter().any(|ip| is_private_ip(*ip)) {
         return Err(OutboundHttpError::TargetBlocked(format!(

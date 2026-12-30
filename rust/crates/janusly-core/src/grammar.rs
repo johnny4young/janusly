@@ -51,7 +51,18 @@ static SENSITIVE_KEY_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 const COMPARISON_OPERATORS: [&str; 12] = [
-    "===", "!==", ">=", "<=", "==", "!=", ">", "<", "contains", "startsWith", "matches", "in",
+    "===",
+    "!==",
+    ">=",
+    "<=",
+    "==",
+    "!=",
+    ">",
+    "<",
+    "contains",
+    "startsWith",
+    "matches",
+    "in",
 ];
 
 fn is_word_comparison_op(op: &str) -> bool {
@@ -69,11 +80,7 @@ pub fn is_sensitive_key(key: &str) -> bool {
 pub fn whole_template_reference(value: &str) -> Option<&str> {
     let caps = SINGLE_REF_PATTERN.captures(value)?;
     let expr = caps.get(1)?.as_str().trim();
-    if expr.is_empty() {
-        None
-    } else {
-        Some(expr)
-    }
+    if expr.is_empty() { None } else { Some(expr) }
 }
 
 pub fn has_control_chars(s: &str) -> bool {
@@ -83,14 +90,19 @@ pub fn has_control_chars(s: &str) -> bool {
 
 pub fn validate_catalog_slug(label: &str, slug: &str) -> Result<(), String> {
     if !CATALOG_SLUG_PATTERN.is_match(slug) {
-        return Err(format!("{label} must match {}", CATALOG_SLUG_PATTERN.as_str()));
+        return Err(format!(
+            "{label} must match {}",
+            CATALOG_SLUG_PATTERN.as_str()
+        ));
     }
     Ok(())
 }
 
 pub fn validate_catalog_key(key: &str) -> Result<(), String> {
     if key.is_empty() || key.trim() != key {
-        return Err("externalKey must be non-empty without leading or trailing whitespace".to_owned());
+        return Err(
+            "externalKey must be non-empty without leading or trailing whitespace".to_owned(),
+        );
     }
     if key.chars().count() > MAX_CATALOG_KEY_RUNES {
         return Err(format!(
@@ -108,7 +120,9 @@ pub fn validate_catalog_path(path: &str) -> Result<(), String> {
         return Ok(());
     }
     if path.len() > MAX_CATALOG_PATH_BYTES {
-        return Err(format!("lookup path exceeds {MAX_CATALOG_PATH_BYTES} bytes"));
+        return Err(format!(
+            "lookup path exceeds {MAX_CATALOG_PATH_BYTES} bytes"
+        ));
     }
     let segments: Vec<&str> = path.split('.').collect();
     if segments.len() > MAX_CATALOG_PATH_SEGMENTS {
@@ -331,7 +345,9 @@ impl LiteralMode {
         match self {
             Self::AnyQuoted => is_quoted(s),
             Self::SingleLiteral => is_single_literal(s),
-            Self::Stored => is_single_literal(s) || (is_quoted(s) && word_operator_hint(s).is_empty()),
+            Self::Stored => {
+                is_single_literal(s) || (is_quoted(s) && word_operator_hint(s).is_empty())
+            }
         }
     }
 }
@@ -877,9 +893,7 @@ fn matches_value(
         return Ok(false);
     }
     match (left, right) {
-        (ExprValue::String(l), ExprValue::String(r)) => {
-            matches_glob(l, r).map_err(ExprError::new)
-        }
+        (ExprValue::String(l), ExprValue::String(r)) => matches_glob(l, r).map_err(ExprError::new),
         _ => {
             if validate_only {
                 return Err(ExprError::new(
@@ -1235,12 +1249,12 @@ pub fn validate_template_calls(value: &Value) -> Result<(), String> {
                 let rest = &s[m.start()..];
                 let Some(caps) = MULTI_REF_PATTERN.captures(rest) else {
                     return Err(
-                        "a template call must close with }} and cannot contain }".to_owned(),
+                        "a template call must close with }} and cannot contain }".to_owned()
                     );
                 };
                 if caps.get(0).is_none_or(|whole| whole.start() != 0) {
                     return Err(
-                        "a template call must close with }} and cannot contain }".to_owned(),
+                        "a template call must close with }} and cannot contain }".to_owned()
                     );
                 }
                 let inner = caps.get(1).map(|c| c.as_str().trim()).unwrap_or("");
@@ -1498,9 +1512,11 @@ pub fn get_by_path<'a>(source: &'a Value, path: &str) -> Option<&'a Value> {
 pub fn render_template_simple(value: &Value, scope: &Value) -> Value {
     match value {
         Value::String(s) => render_string_simple(s, scope),
-        Value::Array(arr) => {
-            Value::Array(arr.iter().map(|item| render_template_simple(item, scope)).collect())
-        }
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|item| render_template_simple(item, scope))
+                .collect(),
+        ),
         Value::Object(map) => {
             let mut out = Map::with_capacity(map.len());
             for (k, v) in map {
@@ -1573,7 +1589,10 @@ mod tests {
 
     #[test]
     fn validates_and_evaluates_core_expression_grammar() {
-        assert!(validate_expression(r#"context.step.output.ok === true && context.input.count >= 2"#).valid);
+        assert!(
+            validate_expression(r#"context.step.output.ok === true && context.input.count >= 2"#)
+                .valid
+        );
         assert!(validate_expression(r#"context.input.tier in ["p0", "p1"]"#).valid);
         assert!(validate_expression(r#"catalog("service", context.input.s).tier === "a""#).valid);
         let bad = validate_expression(r#"context.input.a === 1 and context.input.b === 2"#);
@@ -1600,13 +1619,26 @@ mod tests {
 
     #[test]
     fn validates_template_calls_and_sensitive_keys() {
-        assert!(validate_template_calls(&json!({"ch": "{{catalog(\"service\", context.input.s, \"owner.channel\")}}"})).is_ok());
-        assert!(validate_template_calls(&json!({"bad": "{{catalog(\"BadSlug\", \"k\")}}"})).is_err());
-        assert!(validate_template_calls(&json!({"sec": "{{coalesce(secret.API_KEY, \"x\")}}"})).is_err());
+        assert!(
+            validate_template_calls(
+                &json!({"ch": "{{catalog(\"service\", context.input.s, \"owner.channel\")}}"})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_template_calls(&json!({"bad": "{{catalog(\"BadSlug\", \"k\")}}"})).is_err()
+        );
+        assert!(
+            validate_template_calls(&json!({"sec": "{{coalesce(secret.API_KEY, \"x\")}}"}))
+                .is_err()
+        );
         assert!(is_sensitive_key("apiKey"));
         assert!(is_sensitive_key("passwordHash"));
         assert!(!is_sensitive_key("tokens"));
-        assert_eq!(whole_template_reference(" {{ context.a.output }} "), Some("context.a.output"));
+        assert_eq!(
+            whole_template_reference(" {{ context.a.output }} "),
+            Some("context.a.output")
+        );
         assert_eq!(whole_template_reference("hi {{context.a.output}}"), None);
     }
 }

@@ -5,9 +5,9 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike,
 use chrono_tz::Tz;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::grammar::{evaluate_expression, get_by_path, Scope};
+use crate::grammar::{Scope, evaluate_expression, get_by_path};
 use crate::runmap::parse_absolute_instant;
 use crate::signature::{is_network_failure, is_timeout_failure};
 use crate::workflow::{Node, Workflow};
@@ -31,8 +31,9 @@ static HTTP_STATUS_FAMILY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d)xx$").expect("valid status regex"));
 static TEMPLATE_SPAN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{([^{}]+)\}\}").expect("valid template regex"));
-static PERSISTENCE_ONLY_REF_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\{\{\s*(?:secret|env)\.[^}]+\s*\}\}").expect("valid mask re"));
+static PERSISTENCE_ONLY_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\{\{\s*(?:secret|env)\.[^}]+\s*\}\}").expect("valid mask re")
+});
 
 /* --------------------- DAG Readiness & On-Error Routing ------------------ */
 
@@ -129,7 +130,11 @@ impl ExecError {
         out.insert("message".to_owned(), json!(self.message));
         out.insert(
             "name".to_owned(),
-            json!(if self.name.is_empty() { "Error" } else { &self.name }),
+            json!(if self.name.is_empty() {
+                "Error"
+            } else {
+                &self.name
+            }),
         );
         if !self.code.is_empty() {
             out.insert("code".to_owned(), json!(self.code));
@@ -239,8 +244,7 @@ pub fn classify_error(serr: &Map<String, Value>) -> Vec<String> {
     {
         add("timeout".to_owned());
     }
-    let message_network =
-        status == 0 && (lower.contains("network") || is_network_failure(message));
+    let message_network = status == 0 && (lower.contains("network") || is_network_failure(message));
     if message_network || is_network_failure(code) {
         add("network".to_owned());
     }
@@ -506,7 +510,9 @@ where
         return Ok(Value::String(text.to_owned()));
     }
     let trimmed = text.trim();
-    if let Some(inner) = trimmed.strip_prefix("{{").and_then(|s| s.strip_suffix("}}"))
+    if let Some(inner) = trimmed
+        .strip_prefix("{{")
+        .and_then(|s| s.strip_suffix("}}"))
         && !inner.contains("{{")
         && !inner.contains("}}")
     {
@@ -514,14 +520,7 @@ where
         if is_deferred_path(expr, deferred_roots) {
             return Ok(Value::String(text.to_owned()));
         }
-        return match resolve_expr(
-            expr,
-            scope,
-            lookup_secret,
-            lookup_env,
-            unresolved,
-            redacted,
-        )? {
+        return match resolve_expr(expr, scope, lookup_secret, lookup_env, unresolved, redacted)? {
             Some(v) => Ok(v),
             None => Ok(Value::String(String::new())),
         };
@@ -535,14 +534,9 @@ where
         let expr = caps[1].trim();
         if is_deferred_path(expr, deferred_roots) {
             result.push_str(m.as_str());
-        } else if let Some(val) = resolve_expr(
-            expr,
-            scope,
-            lookup_secret,
-            lookup_env,
-            unresolved,
-            redacted,
-        )? {
+        } else if let Some(val) =
+            resolve_expr(expr, scope, lookup_secret, lookup_env, unresolved, redacted)?
+        {
             match val {
                 Value::Null => {}
                 Value::String(s) => result.push_str(&s),
@@ -571,7 +565,9 @@ pub fn redact_values(value: &Value, secrets: &[String]) -> Value {
             }
             Value::String(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(|v| redact_values(v, secrets)).collect()),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|v| redact_values(v, secrets)).collect())
+        }
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(k, v)| (k.clone(), redact_values(v, secrets)))
@@ -583,7 +579,9 @@ pub fn redact_values(value: &Value, secrets: &[String]) -> Value {
 
 /* --------------------- Fork / Join / Router / Waiting -------------------- */
 
-pub fn resolve_parallel_fork_branches(config: &Map<String, Value>) -> Result<Vec<Value>, ExecError> {
+pub fn resolve_parallel_fork_branches(
+    config: &Map<String, Value>,
+) -> Result<Vec<Value>, ExecError> {
     let Some(arr) = config.get("branches").and_then(Value::as_array) else {
         return Err(ExecError::plain(
             "parallel_fork requires config.branches with at least 2 entries",
@@ -597,7 +595,9 @@ pub fn resolve_parallel_fork_branches(config: &Map<String, Value>) -> Result<Vec
     Ok(arr.clone())
 }
 
-pub fn resolve_join_sources(config: &Map<String, Value>) -> Result<BTreeMap<String, String>, ExecError> {
+pub fn resolve_join_sources(
+    config: &Map<String, Value>,
+) -> Result<BTreeMap<String, String>, ExecError> {
     let Some(obj) = config.get("sources").and_then(Value::as_object) else {
         return Err(ExecError::plain("join requires config.sources object"));
     };
@@ -630,19 +630,21 @@ pub fn execute_wait_until_config(
     if let Err((code, msg)) = validate_wait_until_config(config) {
         return Err(ExecError::coded(code, msg));
     }
-    let (delay_ms, wake_at, source) = if let Some(dur) = config.get("duration").and_then(Value::as_str)
-    {
-        let ms = parse_iso_duration_millis(dur)
-            .ok_or_else(|| ExecError::coded("wait_until_invalid_duration", "Invalid ISO duration"))?;
-        let wake = now + ChronoDuration::milliseconds(ms.round() as i64);
-        (ms, wake, "duration")
-    } else {
-        let until = config.get("until").and_then(Value::as_str).unwrap_or("");
-        let instant = parse_absolute_instant(until)
-            .ok_or_else(|| ExecError::coded("wait_until_invalid_until", "Invalid absolute instant"))?;
-        let diff = (instant - now).num_milliseconds().max(0) as f64;
-        (diff, instant, "until")
-    };
+    let (delay_ms, wake_at, source) =
+        if let Some(dur) = config.get("duration").and_then(Value::as_str) {
+            let ms = parse_iso_duration_millis(dur).ok_or_else(|| {
+                ExecError::coded("wait_until_invalid_duration", "Invalid ISO duration")
+            })?;
+            let wake = now + ChronoDuration::milliseconds(ms.round() as i64);
+            (ms, wake, "duration")
+        } else {
+            let until = config.get("until").and_then(Value::as_str).unwrap_or("");
+            let instant = parse_absolute_instant(until).ok_or_else(|| {
+                ExecError::coded("wait_until_invalid_until", "Invalid absolute instant")
+            })?;
+            let diff = (instant - now).num_milliseconds().max(0) as f64;
+            (diff, instant, "until")
+        };
     let mut metadata = Map::new();
     metadata.insert("kind".to_owned(), json!("timer"));
     metadata.insert("wakeAt".to_owned(), json!(format_millis_z(wake_at)));
@@ -663,7 +665,10 @@ pub fn execute_approval_config(
 ) -> Result<WaitingSignal, ExecError> {
     let mut metadata = Map::new();
     metadata.insert("kind".to_owned(), json!("approval"));
-    metadata.insert("resumeToken".to_owned(), json!(format!("{run_id}:{node_id}")));
+    metadata.insert(
+        "resumeToken".to_owned(),
+        json!(format!("{run_id}:{node_id}")),
+    );
     if let Some(title) = trimmed_str(config.get("title")) {
         metadata.insert("title".to_owned(), json!(title));
     } else if let Some(msg) = trimmed_str(config.get("message")) {
@@ -928,12 +933,13 @@ pub fn execute_router_deterministic(
         let quality = cand.success_rate.unwrap_or(1.0);
         let penalty = 1.0 - quality;
         let score = if has_metric_specs {
-            let ranked = crate::causal::score_candidate_default(&crate::causal::DecisionCandidate {
-                node_id: cand.node_id.clone(),
-                avg_cost: cost,
-                avg_latency_ms: latency,
-                success_rate: quality,
-            });
+            let ranked =
+                crate::causal::score_candidate_default(&crate::causal::DecisionCandidate {
+                    node_id: cand.node_id.clone(),
+                    avg_cost: cost,
+                    avg_latency_ms: latency,
+                    success_rate: quality,
+                });
             match strategy {
                 "cheapest" => ranked.cost,
                 "fastest" => ranked.latency,
@@ -1136,10 +1142,9 @@ fn tool_text_uppercase(input: &Map<String, Value>) -> Result<Value, ExecError> {
 }
 
 fn tool_json_parse(input: &Map<String, Value>) -> Result<Value, ExecError> {
-    let text = input
-        .get("value")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ExecError::plain("Invalid tool input for json.parse: value: Expected string"))?;
+    let text = input.get("value").and_then(Value::as_str).ok_or_else(|| {
+        ExecError::plain("Invalid tool input for json.parse: value: Expected string")
+    })?;
     if text.len() > JSON_TOOL_MAX_BYTES {
         return Err(ExecError::plain(format!(
             "JSON text exceeds {JSON_TOOL_MAX_BYTES} bytes"
@@ -1178,7 +1183,9 @@ fn tool_json_set(input: &Map<String, Value>) -> Result<Value, ExecError> {
     check_json_tree(source, 0, true)?;
     check_json_tree(&value, 0, true)?;
     let result = set_by_path(source, &parts, value)?;
-    let size = serde_json::to_vec(&result).map(|b| b.len()).unwrap_or(usize::MAX);
+    let size = serde_json::to_vec(&result)
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX);
     if size > JSON_TOOL_MAX_BYTES {
         return Err(ExecError::plain(format!(
             "result: JSON value exceeds {JSON_TOOL_MAX_BYTES} bytes"
@@ -1193,7 +1200,9 @@ fn tool_json_merge(input: &Map<String, Value>) -> Result<Value, ExecError> {
     check_json_tree(a, 0, true)?;
     check_json_tree(b, 0, true)?;
     let result = deep_merge(a, b);
-    let size = serde_json::to_vec(&result).map(|b| b.len()).unwrap_or(usize::MAX);
+    let size = serde_json::to_vec(&result)
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX);
     if size > JSON_TOOL_MAX_BYTES {
         return Err(ExecError::plain(format!(
             "result: JSON value exceeds {JSON_TOOL_MAX_BYTES} bytes"
@@ -1376,11 +1385,31 @@ fn tool_csv_filter(input: &Map<String, Value>) -> Result<Value, ExecError> {
             "contains" => cell_str.contains(&target_str),
             "starts_with" => cell_str.starts_with(&target_str),
             "ends_with" => cell_str.ends_with(&target_str),
-            "gt" => cell_str.parse::<f64>().ok().zip(target_str.parse::<f64>().ok()).is_some_and(|(a, b)| a > b),
-            "gte" => cell_str.parse::<f64>().ok().zip(target_str.parse::<f64>().ok()).is_some_and(|(a, b)| a >= b),
-            "lt" => cell_str.parse::<f64>().ok().zip(target_str.parse::<f64>().ok()).is_some_and(|(a, b)| a < b),
-            "lte" => cell_str.parse::<f64>().ok().zip(target_str.parse::<f64>().ok()).is_some_and(|(a, b)| a <= b),
-            _ => return Err(ExecError::plain(format!("unsupported csv.filter operator: {op}"))),
+            "gt" => cell_str
+                .parse::<f64>()
+                .ok()
+                .zip(target_str.parse::<f64>().ok())
+                .is_some_and(|(a, b)| a > b),
+            "gte" => cell_str
+                .parse::<f64>()
+                .ok()
+                .zip(target_str.parse::<f64>().ok())
+                .is_some_and(|(a, b)| a >= b),
+            "lt" => cell_str
+                .parse::<f64>()
+                .ok()
+                .zip(target_str.parse::<f64>().ok())
+                .is_some_and(|(a, b)| a < b),
+            "lte" => cell_str
+                .parse::<f64>()
+                .ok()
+                .zip(target_str.parse::<f64>().ok())
+                .is_some_and(|(a, b)| a <= b),
+            _ => {
+                return Err(ExecError::plain(format!(
+                    "unsupported csv.filter operator: {op}"
+                )));
+            }
         };
         if keep {
             matched.push(row.clone());
@@ -1396,8 +1425,15 @@ fn tool_csv_stringify(input: &Map<String, Value>) -> Result<Value, ExecError> {
         .and_then(Value::as_array)
         .ok_or_else(|| ExecError::plain("csv.stringify requires rows array"))?;
     let delim = resolve_csv_delimiter(input)? as char;
-    let headers: Vec<String> = if let Some(h) = input.get("columns").or_else(|| input.get("headers")).and_then(Value::as_array) {
-        h.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+    let headers: Vec<String> = if let Some(h) = input
+        .get("columns")
+        .or_else(|| input.get("headers"))
+        .and_then(Value::as_array)
+    {
+        h.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
     } else if let Some(first) = rows.first().and_then(Value::as_object) {
         let mut keys: Vec<String> = first.keys().cloned().collect();
         keys.sort();
@@ -1637,19 +1673,27 @@ mod tests {
 
     #[test]
     fn pure_builtin_tools_work_and_block_prototype_keys() {
-        let up = execute_pure_builtin_tool("text.uppercase", json!({"value":"hola"}).as_object().unwrap())
-            .unwrap()
-            .unwrap();
+        let up = execute_pure_builtin_tool(
+            "text.uppercase",
+            json!({"value":"hola"}).as_object().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(up["value"], json!("HOLA"));
 
-        let parsed = execute_pure_builtin_tool("csv.parse", json!({"csv":"a,b\n1,2\n3,4"}).as_object().unwrap())
-            .unwrap()
-            .unwrap();
+        let parsed = execute_pure_builtin_tool(
+            "csv.parse",
+            json!({"csv":"a,b\n1,2\n3,4"}).as_object().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(parsed["rowCount"], json!(2));
 
         let bad_set = execute_pure_builtin_tool(
             "json.set",
-            json!({"source":{},"path":"__proto__.polluted","value":true}).as_object().unwrap(),
+            json!({"source":{},"path":"__proto__.polluted","value":true})
+                .as_object()
+                .unwrap(),
         )
         .unwrap();
         assert!(bad_set.is_err());

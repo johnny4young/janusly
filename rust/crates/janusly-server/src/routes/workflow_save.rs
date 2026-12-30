@@ -1,28 +1,28 @@
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::Utc;
 use janusly_core::rbac::Role;
 use janusly_core::workflow::{
-    canonical_workflow_document, extract_workflow_schedules, parse_workflow, DomainIssue,
-    ReadinessIssue, CODE_INVALID_CONTRACT,
+    CODE_INVALID_CONTRACT, DomainIssue, ReadinessIssue, canonical_workflow_document,
+    extract_workflow_schedules, parse_workflow,
 };
 use janusly_core::workflow_validate::{
-    contract_field, is_valid_version_save_source, unknown_workflow_save_field,
-    validate_upstream_tags, validate_workflow, CODE_NODE_TYPE_NOT_EXECUTABLE,
-    VERSION_SOURCE_EDITOR,
+    CODE_NODE_TYPE_NOT_EXECUTABLE, VERSION_SOURCE_EDITOR, contract_field,
+    is_valid_version_save_source, unknown_workflow_save_field, validate_upstream_tags,
+    validate_workflow,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::workflow_lifecycle::{
     self as db_wl, SaveWorkflowVersionError, SaveWorkflowVersionParams, ScheduleSyncEntry,
     WORKFLOW_VERSION_WRITE_ATTEMPTS,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::authenticate_and_gate;
 use crate::routes::workflow_health::evaluate_workflow_readiness;
 use crate::{AppState, RequestId};
@@ -49,7 +49,9 @@ async fn extract_workflow_candidate(body: Body) -> Result<Vec<u8>, OpResult> {
             None,
         )
     };
-    let bytes = to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| invalid())?;
+    let bytes = to_bytes(body, MAX_BODY_BYTES)
+        .await
+        .map_err(|_| invalid())?;
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     let Some(obj) = parsed.as_object() else {
         return Err(invalid());
@@ -134,7 +136,12 @@ pub async fn validate_v1(
 
 /* --------------------- POST /workflows/readiness -------------------------- */
 
-async fn readiness_core(state: &AppState, pool: &PgPool, ctx: &AuthContext, body: Body) -> OpResult {
+async fn readiness_core(
+    state: &AppState,
+    pool: &PgPool,
+    ctx: &AuthContext,
+    body: Body,
+) -> OpResult {
     let candidate = match extract_workflow_candidate(body).await {
         Ok(b) => b,
         Err(err) => return err,
@@ -222,7 +229,10 @@ pub async fn readiness_v1(
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_versioned(&request_id.0, OpResult::internal_error());
     };
-    write_versioned(&request_id.0, readiness_core(&state, pool, &ctx, body).await)
+    write_versioned(
+        &request_id.0,
+        readiness_core(&state, pool, &ctx, body).await,
+    )
 }
 
 /* --------------------- POST /workflows/save ------------------------------- */
@@ -419,7 +429,10 @@ async fn save_workflow_core(pool: &PgPool, ctx: &AuthContext, body: Body) -> OpR
         }
         Err(SaveWorkflowVersionError::Conflict) => {
             let mut params = Map::new();
-            params.insert("attempts".to_owned(), json!(WORKFLOW_VERSION_WRITE_ATTEMPTS));
+            params.insert(
+                "attempts".to_owned(),
+                json!(WORKFLOW_VERSION_WRITE_ATTEMPTS),
+            );
             return OpResult::error(
                 StatusCode::CONFLICT,
                 "workflows_save_conflict",

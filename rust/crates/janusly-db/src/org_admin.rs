@@ -191,13 +191,11 @@ pub async fn find_org_member_row_by_email_tx(
     org_id: &str,
     email: &str,
 ) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT id FROM org_members WHERE org_id = $1 AND email = $2",
-    )
-    .bind(org_id)
-    .bind(email)
-    .fetch_optional(conn)
-    .await
+    sqlx::query_scalar::<_, String>("SELECT id FROM org_members WHERE org_id = $1 AND email = $2")
+        .bind(org_id)
+        .bind(email)
+        .fetch_optional(conn)
+        .await
 }
 
 pub async fn create_or_reactivate_invitation_tx(

@@ -1,14 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration, Utc};
 use janusly_core::rbac::Role;
 use janusly_core::secretstore::{
+    CredentialMasterKeyRing, MAX_SECRET_BYTES, SecretStoreError, StoredEnvelope,
     credential_secret_ref, env_ref_allowed, is_managed_credential_secret_ref,
-    parse_credential_secret_ref, CredentialMasterKeyRing, SecretStoreError, StoredEnvelope,
-    MAX_SECRET_BYTES,
+    parse_credential_secret_ref,
 };
 use janusly_core::wire::{format_millis_utc, format_rfc3339_nano, raw_or_null};
 use janusly_db::credentials::{self as db_cred, NewAuditLog, NewSecretVersion};
@@ -19,7 +19,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::authenticate_and_gate;
 use crate::{AppState, RequestId};
 
@@ -349,9 +349,13 @@ async fn credential_health_core(state: &AppState, ctx: &AuthContext) -> OpResult
 
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
-        let present =
-            has_credential_secret_ref(pool, state.master_keys.as_ref(), &ctx.org_id, &row.secret_ref)
-                .await;
+        let present = has_credential_secret_ref(
+            pool,
+            state.master_keys.as_ref(),
+            &ctx.org_id,
+            &row.secret_ref,
+        )
+        .await;
         let agg = usage.get(&row.name);
         let referencing = references.get(&row.name).cloned().unwrap_or_default();
         entries.push(CredentialHealthEntry {
@@ -374,17 +378,18 @@ async fn credential_health_core(state: &AppState, ctx: &AuthContext) -> OpResult
     };
     let mut mcp_entries = Vec::with_capacity(mcp_rows.len());
     for conn in mcp_rows {
-        let raw_refs = conn
-            .env_refs
-            .as_ref()
-            .map(|j| j.0.get())
-            .unwrap_or("");
+        let raw_refs = conn.env_refs.as_ref().map(|j| j.0.get()).unwrap_or("");
         let refs_present = match parse_mcp_env_refs(raw_refs) {
             Ok(env_names) => {
                 let mut ok = true;
                 for name in env_names {
-                    if !has_credential_secret_ref(pool, state.master_keys.as_ref(), &ctx.org_id, &name)
-                        .await
+                    if !has_credential_secret_ref(
+                        pool,
+                        state.master_keys.as_ref(),
+                        &ctx.org_id,
+                        &name,
+                    )
+                    .await
                     {
                         ok = false;
                         break;
@@ -706,19 +711,18 @@ async fn bulk_update_credential_core(
         }
     };
 
-    let Some(locked) =
-        (match db_cred::lock_credential_by_name_tx(&mut tx, &ctx.org_id, name).await {
-            Ok(r) => r,
-            Err(_) => {
-                return OpResult::error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "credentials_rotation_failed",
-                    "Credential rotation failed",
-                    None,
-                );
-            }
-        })
-    else {
+    let Some(locked) = (match db_cred::lock_credential_by_name_tx(&mut tx, &ctx.org_id, name).await
+    {
+        Ok(r) => r,
+        Err(_) => {
+            return OpResult::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "credentials_rotation_failed",
+                "Credential rotation failed",
+                None,
+            );
+        }
+    }) else {
         return OpResult::error(
             StatusCode::NOT_FOUND,
             "credentials_not_found",
@@ -1036,25 +1040,26 @@ async fn set_credential_expiry_core(
         Err(_) => return OpResult::internal_error(),
     }
 
-    let updated_at = match db_cred::set_credential_expiry(pool, &ctx.org_id, name, expires_at, if_match).await {
-        Ok(Some(at)) => at,
-        Ok(None) => {
-            return OpResult::error(
-                StatusCode::CONFLICT,
-                "credential_expiry_conflict",
-                "Credential changed since load; reload before setting expiry",
-                None,
-            );
-        }
-        Err(_) => {
-            return OpResult::error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "credentials_expiry_failed",
-                "Setting credential expiry failed",
-                None,
-            );
-        }
-    };
+    let updated_at =
+        match db_cred::set_credential_expiry(pool, &ctx.org_id, name, expires_at, if_match).await {
+            Ok(Some(at)) => at,
+            Ok(None) => {
+                return OpResult::error(
+                    StatusCode::CONFLICT,
+                    "credential_expiry_conflict",
+                    "Credential changed since load; reload before setting expiry",
+                    None,
+                );
+            }
+            Err(_) => {
+                return OpResult::error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "credentials_expiry_failed",
+                    "Setting credential expiry failed",
+                    None,
+                );
+            }
+        };
 
     let expires_iso = expires_at.map(format_rfc3339_nano);
     let mut audit = Map::new();
@@ -1243,7 +1248,11 @@ async fn resolve_credential_references(pool: &PgPool, org_id: &str, name: &str) 
 
 fn credential_name_from_config(cfg: &Map<String, Value>) -> Option<&str> {
     for key in ["credential", "webhookCredential"] {
-        if let Some(v) = cfg.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(v) = cfg
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             return Some(v);
         }
     }

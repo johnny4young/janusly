@@ -7,7 +7,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use bytes::Bytes;
-use janusly_core::rbac::{public_run_event_actor_id, run_event_actor_kind_of, Role};
+use janusly_core::rbac::{Role, public_run_event_actor_id, run_event_actor_kind_of};
 use janusly_core::wire::{format_millis_utc, parse_events_cursor, raw_or_null};
 use janusly_db::runs as db_runs;
 use serde::Serialize;
@@ -16,7 +16,7 @@ use sqlx::PgPool;
 use tokio::sync::{mpsc, watch};
 
 use crate::auth::RouteGate;
-use crate::response::{write_versioned, OpResult};
+use crate::response::{OpResult, write_versioned};
 use crate::routes::authenticate_and_gate;
 use crate::stream_hub::StreamHub;
 use crate::{AppState, RequestId};
@@ -82,9 +82,11 @@ async fn resolve_stream_cursor(
     let Some((_, event_id)) = parse_events_cursor(raw) else {
         return Ok(0);
     };
-    Ok(db_runs::get_run_event_seq_for_org(pool, &event_id, run_id, org_id)
-        .await?
-        .unwrap_or(0))
+    Ok(
+        db_runs::get_run_event_seq_for_org(pool, &event_id, run_id, org_id)
+            .await?
+            .unwrap_or(0),
+    )
 }
 
 pub async fn stream_run(
@@ -95,7 +97,9 @@ pub async fn stream_run(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE)
+        .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -130,18 +134,15 @@ pub async fn stream_run(
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(32);
 
     tokio::spawn(run_stream_loop(
-        pool,
-        hub,
-        shutdown,
-        run_id,
-        ctx.org_id,
-        cursor,
-        tx,
+        pool, hub, shutdown, run_id, ctx.org_id, cursor, tx,
     ));
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"))
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        )
         .header(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))
         .header(header::CONNECTION, HeaderValue::from_static("keep-alive"))
         .header("x-accel-buffering", HeaderValue::from_static("no"))
@@ -231,7 +232,8 @@ async fn run_stream_loop(
                 replayed: page.len(),
             };
             if let Ok(data) = serde_json::to_string(&frame) {
-                let _ = send_frame(&tx, format!("event: catchup-truncated\ndata: {data}\n\n")).await;
+                let _ =
+                    send_frame(&tx, format!("event: catchup-truncated\ndata: {data}\n\n")).await;
             }
             return;
         }

@@ -5,23 +5,23 @@ use chrono::Utc;
 use hmac::{Hmac, Mac};
 use http::Method;
 use janusly_core::orgconfig::{
-    get_definition, parse_tool_approval_policy, resolve_one, TOOL_APPROVAL_POLICY_KEY,
+    TOOL_APPROVAL_POLICY_KEY, get_definition, parse_tool_approval_policy, resolve_one,
 };
-use janusly_core::tool_validation::{validate_tool_input, InputValidationOptions};
-use janusly_db::ai_ops::{insert_usage_event, NewUsageEvent};
+use janusly_core::tool_validation::{InputValidationOptions, validate_tool_input};
+use janusly_db::ai_ops::{NewUsageEvent, insert_usage_event};
 use janusly_db::org_admin as db_org;
 use janusly_db::trigger_ingest as db_ti;
 use janusly_db::workflow_meta as db_meta;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
-use crate::outbound_http::{fetch_http_target, FetchOptions};
+use crate::AppState;
+use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::ratelimit::RateLimitOptions;
 use crate::routes::credentials::resolve_credential_secret_ref;
-use crate::AppState;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -117,7 +117,12 @@ async fn load_tool_approval_policy(
     parse_tool_approval_policy(&text).map_err(|_| "bad_policy")
 }
 
-async fn resolve_family_rate_limit(pool: &PgPool, org_id: &str, family: &str, fallback: i32) -> i32 {
+async fn resolve_family_rate_limit(
+    pool: &PgPool,
+    org_id: &str,
+    family: &str,
+    fallback: i32,
+) -> i32 {
     let key = format!("{family}.rateLimitPerMin");
     if let Some(def) = get_definition(&key) {
         let rows = db_meta::list_org_config_rows(pool, org_id)
@@ -165,13 +170,9 @@ async fn gate_integration_credential(
     if cred.expires_at.is_some_and(|exp| exp <= Utc::now()) {
         return Err(format!("credential expired: {credential_name}"));
     }
-    let Some(secret) = resolve_credential_secret_ref(
-        pool,
-        state.master_keys.as_ref(),
-        org_id,
-        &cred.secret_ref,
-    )
-    .await
+    let Some(secret) =
+        resolve_credential_secret_ref(pool, state.master_keys.as_ref(), org_id, &cred.secret_ref)
+            .await
     else {
         return Err(format!("credential secret missing for {credential_name}"));
     };
@@ -311,12 +312,17 @@ pub async fn execute_integration_tool(
             .filter(|s| *s == s.trim() && s.chars().count() <= 200)
             .unwrap_or("");
         let ms = latency();
-        record_tool_usage(pool, org_id, run_id, node_id, name, cred, false, 0, &err_msg, ms).await;
+        record_tool_usage(
+            pool, org_id, run_id, node_id, name, cred, false, 0, &err_msg, ms,
+        )
+        .await;
         return envelope_pre_dispatch_error(&err_msg, ms);
     }
 
     match name {
-        "slack.post" => execute_slack_post(state, pool, org_id, run_id, node_id, input, start).await,
+        "slack.post" => {
+            execute_slack_post(state, pool, org_id, run_id, node_id, input, start).await
+        }
         "github.create_issue" => {
             execute_github_create_issue(state, pool, org_id, run_id, node_id, input, start).await
         }
@@ -600,7 +606,10 @@ async fn execute_github_create_issue(
     let esc_repo: String = url::form_urlencoded::byte_serialize(repo.as_bytes()).collect();
     let target_url = format!("{}/repos/{esc_owner}/{esc_repo}/issues", github_api_base());
     let headers = vec![
-        ("accept".to_owned(), "application/vnd.github+json".to_owned()),
+        (
+            "accept".to_owned(),
+            "application/vnd.github+json".to_owned(),
+        ),
         ("authorization".to_owned(), format!("Bearer {secret}")),
         ("user-agent".to_owned(), "janusly".to_owned()),
         ("x-github-api-version".to_owned(), "2022-11-28".to_owned()),

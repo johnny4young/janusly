@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
@@ -1292,7 +1292,10 @@ mod tests {
 
     #[test]
     fn operator_reason_sanitizes_control_chars_and_secrets() {
-        assert_eq!(sanitize_operator_reason("line one\n\tline two"), "line one line two");
+        assert_eq!(
+            sanitize_operator_reason("line one\n\tline two"),
+            "line one line two"
+        );
         assert_eq!(sanitize_operator_reason(" \t\x07\n "), "");
         let fake_key = ["sk", "ant", "abcdefghijklmnopqrstuvwx"].join("-");
         let scrubbed = sanitize_operator_reason(&format!("token {fake_key} leaked"));

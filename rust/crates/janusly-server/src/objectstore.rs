@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
-use crate::outbound_http::{fetch_http_target, FetchOptions};
+use crate::outbound_http::{FetchOptions, fetch_http_target};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -106,12 +106,7 @@ fn safe_local_path(root: &Path, key: &str) -> Option<PathBuf> {
     Some(dest)
 }
 
-pub async fn put(
-    provider_override: &str,
-    key: &str,
-    body: &[u8],
-    content_type: &str,
-) -> PutResult {
+pub async fn put(provider_override: &str, key: &str, body: &[u8], content_type: &str) -> PutResult {
     let key = sanitize_key(key);
     let provider = resolve_provider(provider_override);
     if !valid_key(&key) {
@@ -382,7 +377,7 @@ async fn s3_put(key: &str, body: &[u8], content_type: &str) -> PutResult {
                 size_bytes: 0,
                 url: String::new(),
                 error: err,
-            }
+            };
         }
     };
     let url = format!("{}/{}/{key}", cfg.endpoint, cfg.bucket);
@@ -396,7 +391,7 @@ async fn s3_put(key: &str, body: &[u8], content_type: &str) -> PutResult {
                 size_bytes: 0,
                 url: String::new(),
                 error: err,
-            }
+            };
         }
     };
     match fetch_http_target(
@@ -451,7 +446,7 @@ async fn s3_get(key: &str, max_bytes: usize) -> GetResult {
                 found: false,
                 body: Vec::new(),
                 error: err,
-            }
+            };
         }
     };
     let url = format!("{}/{}/{key}", cfg.endpoint, cfg.bucket);
@@ -463,7 +458,7 @@ async fn s3_get(key: &str, max_bytes: usize) -> GetResult {
                 found: false,
                 body: Vec::new(),
                 error: err,
-            }
+            };
         }
     };
     match fetch_http_target(

@@ -1,4 +1,4 @@
-use crate::credentials::{insert_audit_log_row_tx, NewAuditLog};
+use crate::credentials::{NewAuditLog, insert_audit_log_row_tx};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use serde_json::value::RawValue;
@@ -307,9 +307,16 @@ where
 
     if let Some((version_id, dag_json)) = latest {
         let entries = extract_schedules(dag_json.0.get())?;
-        sync_workflow_schedules_tx(&mut tx, org_id, workflow_id, &version_id, created_by, &entries)
-            .await
-            .map_err(ReactivateWorkflowError::Db)?;
+        sync_workflow_schedules_tx(
+            &mut tx,
+            org_id,
+            workflow_id,
+            &version_id,
+            created_by,
+            &entries,
+        )
+        .await
+        .map_err(ReactivateWorkflowError::Db)?;
     }
 
     tx.commit().await.map_err(ReactivateWorkflowError::Db)?;
@@ -459,7 +466,14 @@ where
     let canonical_raw = String::from_utf8(prepared.canonical_dag_json)
         .map_err(|e| AttemptErr::Final(RollbackWorkflowError::Other(e.to_string())))?;
 
-    let latest = sqlx::query_as::<_, (i32, Option<Json<Box<RawValue>>>, Option<Json<Box<RawValue>>>)>(
+    let latest = sqlx::query_as::<
+        _,
+        (
+            i32,
+            Option<Json<Box<RawValue>>>,
+            Option<Json<Box<RawValue>>>,
+        ),
+    >(
         r#"
         SELECT version, slo_json, upstream_health_sources
         FROM workflow_versions
@@ -798,7 +812,14 @@ where
         ));
     }
 
-    let latest = sqlx::query_as::<_, (i32, Option<Json<Box<RawValue>>>, Option<Json<Box<RawValue>>>)>(
+    let latest = sqlx::query_as::<
+        _,
+        (
+            i32,
+            Option<Json<Box<RawValue>>>,
+            Option<Json<Box<RawValue>>>,
+        ),
+    >(
         r#"
         SELECT version, slo_json, upstream_health_sources
         FROM workflow_versions

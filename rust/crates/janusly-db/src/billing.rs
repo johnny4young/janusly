@@ -169,7 +169,10 @@ pub async fn aggregate_usage_breakdown_for_billing_tx(
         .await
 }
 
-pub async fn sum_org_spend_this_month(pool: &PgPool, org_id: &str) -> Result<Option<f64>, sqlx::Error> {
+pub async fn sum_org_spend_this_month(
+    pool: &PgPool,
+    org_id: &str,
+) -> Result<Option<f64>, sqlx::Error> {
     sqlx::query_scalar::<_, Option<f64>>(
         "SELECT sum((metadata->>'costUsd')::double precision) \
          FROM usage_events \

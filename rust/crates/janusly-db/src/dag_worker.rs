@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use serde_json::value::RawValue;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 
@@ -217,12 +217,10 @@ pub async fn list_run_node_statuses_tx(
     conn: &mut PgConnection,
     run_id: &str,
 ) -> Result<Vec<RunNodeStatusRow>, sqlx::Error> {
-    sqlx::query_as::<_, RunNodeStatusRow>(
-        "SELECT node_id, status FROM run_nodes WHERE run_id = $1",
-    )
-    .bind(run_id)
-    .fetch_all(conn)
-    .await
+    sqlx::query_as::<_, RunNodeStatusRow>("SELECT node_id, status FROM run_nodes WHERE run_id = $1")
+        .bind(run_id)
+        .fetch_all(conn)
+        .await
 }
 
 pub async fn get_run_node_claim_tx(
@@ -437,7 +435,10 @@ pub async fn upsert_wakeup_tx(
     .map(|_| ())
 }
 
-pub async fn delete_wakeup_tx(conn: &mut PgConnection, run_node_id: &str) -> Result<(), sqlx::Error> {
+pub async fn delete_wakeup_tx(
+    conn: &mut PgConnection,
+    run_node_id: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM run_wakeups WHERE run_node_id = $1")
         .bind(run_node_id)
         .execute(conn)
@@ -919,6 +920,234 @@ pub async fn release_claimed_node_to_queued(
     .execute(pool)
     .await
     .map(|r| r.rows_affected())
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct BeginLoopExecutionRow {
+    pub confirm_changed_inputs: bool,
+    pub confirm_unknown_items: bool,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RunLoopItemRow {
+    pub item_index: i32,
+    pub tool: String,
+    pub input_hash: String,
+    pub status: String,
+    pub result_json: Option<Json<Box<RawValue>>>,
+    pub result_truncated: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn begin_run_loop_execution_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    claim_generation: i32,
+    execution_id: &str,
+    item_count: i32,
+    config_digest: &str,
+) -> Result<Option<BeginLoopExecutionRow>, sqlx::Error> {
+    sqlx::query_as::<_, BeginLoopExecutionRow>(
+        "WITH prev AS ( \
+           SELECT p.id AS prev_id, \
+                  p.loop_replay_confirm_inputs AS prev_confirm_inputs, \
+                  p.loop_replay_confirm_unknown AS prev_confirm_unknown \
+           FROM run_nodes p \
+           WHERE p.org_id = $1 \
+             AND p.run_id = $2 \
+             AND p.node_id = $3 \
+             AND p.status = 'running' \
+             AND p.queue_publication_generation = $4 \
+           FOR UPDATE \
+         ) \
+         UPDATE run_nodes rn \
+         SET loop_execution_id = $5, \
+             loop_item_count = $6, \
+             loop_config_digest = CASE WHEN EXISTS ( \
+               SELECT 1 FROM run_loop_items rli \
+               WHERE rli.org_id = rn.org_id AND rli.run_id = rn.run_id AND rli.node_id = rn.node_id \
+                 AND rli.status = 'succeeded' \
+             ) THEN rn.loop_config_digest ELSE $7 END, \
+             loop_replay_confirm_inputs = false, \
+             loop_replay_confirm_unknown = false \
+         FROM prev \
+         WHERE rn.id = prev.prev_id \
+         RETURNING prev.prev_confirm_inputs AS confirm_changed_inputs, \
+                   prev.prev_confirm_unknown AS confirm_unknown_items",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .bind(claim_generation)
+    .bind(execution_id)
+    .bind(item_count)
+    .bind(config_digest)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn promote_in_flight_loop_items_to_unknown_tx(
+    conn: &mut PgConnection,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    execution_id: &str,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "UPDATE run_loop_items \
+         SET status = 'unknown', \
+             execution_id = $4, \
+             updated_at = now() \
+         WHERE org_id = $1 \
+           AND run_id = $2 \
+           AND node_id = $3 \
+           AND status = 'in_flight'",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .bind(execution_id)
+    .execute(conn)
+    .await
+    .map(|r| r.rows_affected())
+}
+
+pub async fn list_run_loop_items(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+) -> Result<Vec<RunLoopItemRow>, sqlx::Error> {
+    sqlx::query_as::<_, RunLoopItemRow>(
+        "SELECT item_index, tool, input_hash, status, result_json, result_truncated \
+         FROM run_loop_items \
+         WHERE org_id = $1 AND run_id = $2 AND node_id = $3 \
+         ORDER BY item_index ASC",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .fetch_all(pool)
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn mark_run_loop_item_in_flight(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    item_index: i32,
+    tool: &str,
+    input_hash: &str,
+    execution_id: &str,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "WITH guard AS ( \
+           SELECT 1 FROM run_nodes rn \
+           WHERE rn.org_id = $1 \
+             AND rn.run_id = $2 \
+             AND rn.node_id = $3 \
+             AND rn.loop_execution_id = $7 \
+           FOR SHARE \
+         ) \
+         INSERT INTO run_loop_items ( \
+           run_id, node_id, item_index, org_id, tool, input_hash, status, execution_id \
+         ) \
+         SELECT $2, $3, $4, $1, $5, $6, 'in_flight', $7 \
+         FROM guard \
+         ON CONFLICT (run_id, node_id, item_index) DO UPDATE \
+         SET tool = EXCLUDED.tool, \
+             input_hash = EXCLUDED.input_hash, \
+             status = 'in_flight', \
+             execution_id = EXCLUDED.execution_id, \
+             result_json = NULL, \
+             result_truncated = false, \
+             updated_at = now()",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .bind(item_index)
+    .bind(tool)
+    .bind(input_hash)
+    .bind(execution_id)
+    .execute(pool)
+    .await
+    .map(|r| r.rows_affected())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn save_run_loop_item_outcome(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    item_index: i32,
+    execution_id: &str,
+    status: &str,
+    result_json: Option<&Value>,
+    result_truncated: bool,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "UPDATE run_loop_items \
+         SET status = $6, \
+             result_json = $7, \
+             result_truncated = $8, \
+             updated_at = now() \
+         WHERE org_id = $1 \
+           AND run_id = $2 \
+           AND node_id = $3 \
+           AND item_index = $4 \
+           AND execution_id = $5 \
+           AND status = 'in_flight'",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .bind(item_index)
+    .bind(execution_id)
+    .bind(status)
+    .bind(result_json.map(Json))
+    .bind(result_truncated)
+    .execute(pool)
+    .await
+    .map(|r| r.rows_affected())
+}
+
+pub async fn settle_run_loop_replay(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+    node_id: &str,
+    execution_id: &str,
+    config_digest: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH settled AS ( \
+           UPDATE run_nodes rn \
+           SET loop_config_digest = $5 \
+           WHERE rn.org_id = $1 \
+             AND rn.run_id = $2 \
+             AND rn.node_id = $3 \
+             AND rn.loop_execution_id = $4 \
+           RETURNING rn.org_id, rn.run_id, rn.node_id, rn.loop_item_count \
+         ) \
+         DELETE FROM run_loop_items rli \
+         USING settled s \
+         WHERE rli.org_id = s.org_id AND rli.run_id = s.run_id AND rli.node_id = s.node_id \
+           AND rli.item_index >= s.loop_item_count",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(node_id)
+    .bind(execution_id)
+    .bind(config_digest)
+    .execute(pool)
+    .await
+    .map(|_| ())
 }
 
 pub async fn get_run_parent_link(

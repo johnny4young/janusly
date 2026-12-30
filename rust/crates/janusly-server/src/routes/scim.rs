@@ -1,29 +1,29 @@
 use std::collections::HashMap;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, SecondsFormat, Utc};
 use janusly_core::orgconfig::{get_definition, resolve_one};
 use janusly_core::rbac::Role;
 use janusly_core::scim::{
-    self, ScimEvent, SCIM_ACTOR, SCIM_BODY_MAX_BYTES, SCIM_GROUP_STATE_DEFAULT_LIMIT,
-    SCIM_GROUP_STATE_MAX_LIMIT, SCIM_RESYNC_MAX_MEMBERS,
+    self, SCIM_ACTOR, SCIM_BODY_MAX_BYTES, SCIM_GROUP_STATE_DEFAULT_LIMIT,
+    SCIM_GROUP_STATE_MAX_LIMIT, SCIM_RESYNC_MAX_MEMBERS, ScimEvent,
 };
 use janusly_core::wire::format_rfc3339_nano_local;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::org_admin as db_org;
 use janusly_db::scim::{
     self as db_scim, NamedScimGroupRoleMappingRow, ScimDirectoryRow, ScimGroupRoleMappingRow,
     ScimGroupStateRow,
 };
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::RouteGate;
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -130,7 +130,16 @@ async fn scim_audit(
     metadata: &Value,
 ) {
     let tid = (!target_id.is_empty()).then_some(target_id);
-    write_audit(pool, org_id, Some(SCIM_ACTOR), action, target_type, tid, metadata).await;
+    write_audit(
+        pool,
+        org_id,
+        Some(SCIM_ACTOR),
+        action,
+        target_type,
+        tid,
+        metadata,
+    )
+    .await;
 }
 
 /* ----------------------------- admin routes ----------------------------- */
@@ -259,9 +268,7 @@ pub async fn create_directory(
     }
 
     let id = Uuid::new_v4().to_string();
-    let dir_type = parsed
-        .directory_type
-        .filter(|s| !s.is_empty());
+    let dir_type = parsed.directory_type.filter(|s| !s.is_empty());
     let row = match db_scim::insert_scim_directory(
         pool,
         &id,
@@ -300,7 +307,9 @@ pub async fn create_directory(
     )
     .await;
 
-    write_unversioned(OpResult::ok(&json!({ "directory": scim_directory_view(&row) })))
+    write_unversioned(OpResult::ok(
+        &json!({ "directory": scim_directory_view(&row) }),
+    ))
 }
 
 pub async fn update_directory(
@@ -402,7 +411,9 @@ pub async fn update_directory(
     )
     .await;
 
-    write_unversioned(OpResult::ok(&json!({ "directory": scim_directory_view(&row) })))
+    write_unversioned(OpResult::ok(
+        &json!({ "directory": scim_directory_view(&row) }),
+    ))
 }
 
 pub async fn delete_directory(
@@ -484,7 +495,9 @@ pub async fn list_groups(
 
     let directory = match db_scim::get_scim_directory_by_org_id(pool, &ctx.org_id).await {
         Ok(Some(d)) => d,
-        Ok(None) => return write_unversioned(OpResult::ok(&json!({ "groups": [], "capped": false }))),
+        Ok(None) => {
+            return write_unversioned(OpResult::ok(&json!({ "groups": [], "capped": false })));
+        }
         Err(_) => return write_unversioned(OpResult::internal_error()),
     };
 
@@ -762,7 +775,8 @@ pub async fn update_group_role_mapping(
         ));
     }
 
-    let Ok(Some(existing)) = db_scim::get_scim_group_role_mapping_by_id(pool, &id, &ctx.org_id).await
+    let Ok(Some(existing)) =
+        db_scim::get_scim_group_role_mapping_by_id(pool, &id, &ctx.org_id).await
     else {
         return write_unversioned(OpResult::error(
             StatusCode::NOT_FOUND,
@@ -773,9 +787,14 @@ pub async fn update_group_role_mapping(
     };
 
     let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
-    let Ok(Some(row)) =
-        db_scim::update_scim_group_role_mapping_role(pool, &existing.id, &ctx.org_id, &role, actor_id)
-            .await
+    let Ok(Some(row)) = db_scim::update_scim_group_role_mapping_role(
+        pool,
+        &existing.id,
+        &ctx.org_id,
+        &role,
+        actor_id,
+    )
+    .await
     else {
         return write_unversioned(OpResult::error(
             StatusCode::NOT_FOUND,
@@ -829,7 +848,8 @@ pub async fn delete_group_role_mapping(
         return write_unversioned(OpResult::internal_error());
     };
 
-    let Ok(Some(existing)) = db_scim::get_scim_group_role_mapping_by_id(pool, &id, &ctx.org_id).await
+    let Ok(Some(existing)) =
+        db_scim::get_scim_group_role_mapping_by_id(pool, &id, &ctx.org_id).await
     else {
         return write_unversioned(OpResult::error(
             StatusCode::NOT_FOUND,
@@ -1091,28 +1111,27 @@ pub async fn workos_directory_webhook(
         })));
     }
 
-    let directory = match db_scim::get_scim_directory_by_provider_directory_id(pool, &directory_id)
-        .await
-    {
-        Ok(Some(d)) => d,
-        Ok(None) => {
-            scim_audit(
-                pool,
-                "default",
-                "scim.webhook.unknown_directory",
-                "scim_event",
-                &event.id,
-                &json!({ "eventType": event.event, "directoryId": directory_id }),
-            )
-            .await;
-            return write_unversioned(OpResult::ok(&json!({
-                "ok": true,
-                "processed": false,
-                "reason": "unknown_directory",
-            })));
-        }
-        Err(_) => return write_unversioned(OpResult::internal_error()),
-    };
+    let directory =
+        match db_scim::get_scim_directory_by_provider_directory_id(pool, &directory_id).await {
+            Ok(Some(d)) => d,
+            Ok(None) => {
+                scim_audit(
+                    pool,
+                    "default",
+                    "scim.webhook.unknown_directory",
+                    "scim_event",
+                    &event.id,
+                    &json!({ "eventType": event.event, "directoryId": directory_id }),
+                )
+                .await;
+                return write_unversioned(OpResult::ok(&json!({
+                    "ok": true,
+                    "processed": false,
+                    "reason": "unknown_directory",
+                })));
+            }
+            Err(_) => return write_unversioned(OpResult::internal_error()),
+        };
 
     if directory.status == "revoked" {
         scim_audit(
@@ -1184,14 +1203,9 @@ async fn handle_scim_event(
     event: &ScimEvent,
 ) -> Result<ScimDispatchResult, sqlx::Error> {
     let org_id = &directory.org_id;
-    let fresh = db_scim::record_scim_processed_event(
-        pool,
-        &event.id,
-        org_id,
-        &directory.id,
-        &event.event,
-    )
-    .await?;
+    let fresh =
+        db_scim::record_scim_processed_event(pool, &event.id, org_id, &directory.id, &event.event)
+            .await?;
     if fresh == 0 {
         scim_audit(
             pool,
@@ -1386,8 +1400,15 @@ async fn scim_user_created(
         return Ok(scim_skipped("provision_collision"));
     }
 
-    upsert_scim_user_state(pool, directory, provider_user_id, &lower_email, event, event_ts)
-        .await?;
+    upsert_scim_user_state(
+        pool,
+        directory,
+        provider_user_id,
+        &lower_email,
+        event,
+        event_ts,
+    )
+    .await?;
     let role = resolve_derived_scim_role(pool, directory, provider_user_id).await?;
     upsert_scim_membership(pool, org_id, &lower_email, &role, Some(SCIM_ACTOR)).await?;
     scim_audit(
@@ -1430,7 +1451,8 @@ async fn scim_user_updated(
         return Ok(scim_skipped("malformed_payload"));
     }
 
-    let Some(existing) = db_scim::get_scim_user_state(pool, &directory.id, provider_user_id).await?
+    let Some(existing) =
+        db_scim::get_scim_user_state(pool, &directory.id, provider_user_id).await?
     else {
         return scim_user_created(pool, directory, event, event_ts).await;
     };
@@ -1499,15 +1521,25 @@ async fn scim_user_updated(
         db_scim::delete_scim_membership_by_email(pool, org_id, &old_email, SCIM_ACTOR).await?;
     }
 
-    upsert_scim_user_state(pool, directory, provider_user_id, &lower_email, event, event_ts)
-        .await?;
+    upsert_scim_user_state(
+        pool,
+        directory,
+        provider_user_id,
+        &lower_email,
+        event,
+        event_ts,
+    )
+    .await?;
     let role = resolve_derived_scim_role(pool, directory, provider_user_id).await?;
     upsert_scim_membership(pool, org_id, &lower_email, &role, Some(SCIM_ACTOR)).await?;
 
     let mut meta = Map::new();
     meta.insert("email".to_owned(), Value::String(lower_email.clone()));
     meta.insert("role".to_owned(), Value::String(role));
-    meta.insert("scimDirectoryId".to_owned(), Value::String(directory.id.clone()));
+    meta.insert(
+        "scimDirectoryId".to_owned(),
+        Value::String(directory.id.clone()),
+    );
     meta.insert("eventId".to_owned(), Value::String(event.id.clone()));
     if old_email != lower_email {
         meta.insert("previousEmail".to_owned(), Value::String(old_email));
@@ -1545,7 +1577,8 @@ async fn scim_user_deleted(
         return Ok(scim_skipped("malformed_payload"));
     }
 
-    let Some(existing) = db_scim::get_scim_user_state(pool, &directory.id, provider_user_id).await?
+    let Some(existing) =
+        db_scim::get_scim_user_state(pool, &directory.id, provider_user_id).await?
     else {
         db_scim::delete_scim_user_groups_for_user(pool, org_id, &directory.id, provider_user_id)
             .await?;
@@ -1588,7 +1621,8 @@ async fn scim_user_deleted(
         SCIM_ACTOR,
     )
     .await?;
-    db_scim::delete_scim_user_groups_for_user(pool, org_id, &directory.id, provider_user_id).await?;
+    db_scim::delete_scim_user_groups_for_user(pool, org_id, &directory.id, provider_user_id)
+        .await?;
     db_scim::mark_scim_user_inactive(pool, &existing.id, &event.id, event_ts).await?;
     scim_audit(
         pool,
@@ -1839,13 +1873,9 @@ async fn resolve_derived_scim_role(
     directory: &ScimDirectoryRow,
     provider_user_id: &str,
 ) -> Result<String, sqlx::Error> {
-    let group_ids = db_scim::list_scim_user_group_ids(
-        pool,
-        &directory.org_id,
-        &directory.id,
-        provider_user_id,
-    )
-    .await?;
+    let group_ids =
+        db_scim::list_scim_user_group_ids(pool, &directory.org_id, &directory.id, provider_user_id)
+            .await?;
     let mappings = scim_group_role_mappings_map(pool, directory).await?;
     Ok(scim::derive_scim_role(
         &group_ids,
@@ -1884,8 +1914,14 @@ async fn recompute_scim_member_role(
 
     let derived_role = resolve_derived_scim_role(pool, directory, provider_user_id).await?;
     let lower_email = state.email.to_lowercase();
-    upsert_scim_membership(pool, &directory.org_id, &lower_email, &derived_role, Some(SCIM_ACTOR))
-        .await?;
+    upsert_scim_membership(
+        pool,
+        &directory.org_id,
+        &lower_email,
+        &derived_role,
+        Some(SCIM_ACTOR),
+    )
+    .await?;
     scim_audit(
         pool,
         &directory.org_id,
@@ -1934,7 +1970,8 @@ async fn scim_allowed_domains(pool: &PgPool, org_id: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut tenant_rows = HashMap::new();
-    if let Ok(Some(raw)) = db_org::get_org_config_value(pool, org_id, "auth.allowedEmailDomains").await
+    if let Ok(Some(raw)) =
+        db_org::get_org_config_value(pool, org_id, "auth.allowedEmailDomains").await
         && let Ok(v) = serde_json::from_str::<Value>(raw.0.get())
     {
         tenant_rows.insert("auth.allowedEmailDomains".to_owned(), v);

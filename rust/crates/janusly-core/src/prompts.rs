@@ -62,7 +62,9 @@ pub fn decode_variables(raw: &[u8]) -> Result<Vec<PromptVariable>, String> {
 
 pub fn validate_variables(declared: &[PromptVariable]) -> Result<(), String> {
     if declared.len() > MAX_VARIABLES {
-        return Err(format!("variables supports at most {MAX_VARIABLES} entries"));
+        return Err(format!(
+            "variables supports at most {MAX_VARIABLES} entries"
+        ));
     }
     let mut seen = HashSet::with_capacity(declared.len());
     let mut total_defaults = 0usize;
@@ -74,7 +76,10 @@ pub fn validate_variables(declared: &[PromptVariable]) -> Result<(), String> {
             );
         }
         if !seen.insert(var.name.as_str()) {
-            return Err(format!("variable {:?} is declared more than once", var.name));
+            return Err(format!(
+                "variable {:?} is declared more than once",
+                var.name
+            ));
         }
         if var.default.len() > MAX_VARIABLE_DEFAULT_BYTES {
             return Err(format!(
@@ -102,7 +107,8 @@ mod tests {
         assert!(validate_prompt_name(".hidden").is_err());
         assert!(validate_prompt_name("").is_err());
 
-        let vars = decode_variables(br#"[{"name":"tone","required":true,"default":"calm"}]"#).unwrap();
+        let vars =
+            decode_variables(br#"[{"name":"tone","required":true,"default":"calm"}]"#).unwrap();
         assert_eq!(vars.len(), 1);
         assert_eq!(vars[0].name, "tone");
         assert!(decode_variables(b"null").is_err());

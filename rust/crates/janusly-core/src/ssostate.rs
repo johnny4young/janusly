@@ -142,8 +142,8 @@ mod tests {
 
     #[test]
     fn roundtrip_sso_state_and_binding_cookie() {
-        let ring = SigningKeyRing::from_keys(vec!["test-secret-32-bytes-minimum-padding".into()])
-            .unwrap();
+        let ring =
+            SigningKeyRing::from_keys(vec!["test-secret-32-bytes-minimum-padding".into()]).unwrap();
         let tok = create(
             &ring,
             "org-1",

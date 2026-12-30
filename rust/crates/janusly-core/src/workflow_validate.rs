@@ -7,17 +7,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::grammar::{
-    domain_validator, evaluate_expression, is_sensitive_key, stored_domain_validator,
-    validate_stored_expression, validate_template_calls, Scope,
+    Scope, domain_validator, evaluate_expression, is_sensitive_key, stored_domain_validator,
+    validate_stored_expression, validate_template_calls,
 };
 use crate::tool_validation::{
-    bounded_whole_number, resolve_http_node_config, validate_tool_input_partial,
-    validate_tool_input_strict, HttpConfigErrorKind,
+    HttpConfigErrorKind, bounded_whole_number, resolve_http_node_config,
+    validate_tool_input_partial, validate_tool_input_strict,
 };
 use crate::workflow::{
-    check_workflow_readiness, is_sensitive_action, parse_workflow, resolve_schedule_config,
-    valid_input_schema_shape, DomainIssue, Edge, InputSchema, Node, ReadinessOptions,
-    RecoveryContract, Workflow, RESULT_POLICY_ENVELOPE, RESULT_POLICY_REQUIRE_OK,
+    DomainIssue, Edge, InputSchema, Node, RESULT_POLICY_ENVELOPE, RESULT_POLICY_REQUIRE_OK,
+    ReadinessOptions, RecoveryContract, Workflow, check_workflow_readiness, is_sensitive_action,
+    parse_workflow, resolve_schedule_config, valid_input_schema_shape,
 };
 
 pub const MAX_WORKFLOW_NODES: usize = 500;
@@ -270,7 +270,15 @@ fn validate_with_options(wf: &Workflow, options: ValidationOptions) -> Validatio
             issues.push(node_issue("retry_invalid_config", msg, &node.id));
         }
 
-        validate_node_by_type(wf, node, options, valid_expr, &all_node_ids, &outgoing, &mut issues);
+        validate_node_by_type(
+            wf,
+            node,
+            options,
+            valid_expr,
+            &all_node_ids,
+            &outgoing,
+            &mut issues,
+        );
     }
 
     for (idx, edge) in wf.edges.iter().enumerate() {
@@ -432,10 +440,7 @@ fn validate_node_by_type(
                 issues.push(node_issue("join_invalid_sources", msg, &node.id));
             }
         }
-        "webhook_received"
-        | "email_received"
-        | "file_dropped"
-        | "mcp_server_event"
+        "webhook_received" | "email_received" | "file_dropped" | "mcp_server_event"
         | "pagerduty_incident" => {
             if let Err(msg) = validate_trigger_config(&node.node_type, &node.config) {
                 issues.push(node_issue("trigger_invalid_config", msg, &node.id));
@@ -723,7 +728,11 @@ fn validate_condition_node(
             } else {
                 msg
             };
-            issues.push(node_issue("condition_invalid_expression", message, &node.id));
+            issues.push(node_issue(
+                "condition_invalid_expression",
+                message,
+                &node.id,
+            ));
         }
     }
     if templated_catalog_call(&js_coerce_string(raw)) {
@@ -798,7 +807,10 @@ fn resolve_prompt_reference(
     };
     let name = ref_obj.get("name").and_then(Value::as_str).unwrap_or("");
     if name.trim().is_empty() {
-        return (true, Err(format!("{field}.name must be a non-empty string")));
+        return (
+            true,
+            Err(format!("{field}.name must be a non-empty string")),
+        );
     }
     if let Err(err) = validate_prompt_name(name) {
         return (true, Err(format!("{field}.name: {err}")));
@@ -864,7 +876,9 @@ fn validate_ai_node(node: &Node, issues: &mut Vec<DomainIssue>) {
 
 /* --------------------- Agent & Multi-Agent Config ------------------------- */
 
-fn validate_agent_runtime_config(config: &Map<String, Value>) -> Result<(), (&'static str, String)> {
+fn validate_agent_runtime_config(
+    config: &Map<String, Value>,
+) -> Result<(), (&'static str, String)> {
     if let Some(raw) = config.get("planner") {
         match raw.as_str() {
             Some("" | "rules" | "ai") => {}
@@ -939,7 +953,11 @@ fn validate_agent_configured_tool(
         return;
     }
     let Some(tool_raw) = raw_tool.as_str() else {
-        issues.push(node_issue(issue_code, "agent tool must be a string", node_id));
+        issues.push(node_issue(
+            issue_code,
+            "agent tool must be a string",
+            node_id,
+        ));
         return;
     };
     let tool = tool_raw.trim();
@@ -980,7 +998,13 @@ fn validate_agent_node(node: &Node, options: ValidationOptions, issues: &mut Vec
     if let Err((code, msg)) = validate_agent_runtime_config(&node.config) {
         issues.push(node_issue(code, msg, &node.id));
     } else {
-        validate_agent_configured_tool(&node.config, &node.id, "agent_invalid_tool", options, issues);
+        validate_agent_configured_tool(
+            &node.config,
+            &node.id,
+            "agent_invalid_tool",
+            options,
+            issues,
+        );
     }
 }
 
@@ -1313,7 +1337,13 @@ fn validate_retry_policy(value: &Value) -> Result<(), String> {
     for key in raw.keys() {
         if !matches!(
             key.as_str(),
-            "maxAttempts" | "delayMs" | "maxDelayMs" | "backoff" | "jitter" | "retryOn" | "ignoreOn"
+            "maxAttempts"
+                | "delayMs"
+                | "maxDelayMs"
+                | "backoff"
+                | "jitter"
+                | "retryOn"
+                | "ignoreOn"
         ) {
             return Err(format!("config.retry contains unsupported field {key:?}"));
         }
@@ -1350,7 +1380,9 @@ fn validate_retry_policy(value: &Value) -> Result<(), String> {
                 return Err(format!("config.retry.{field} must be an array"));
             };
             if arr.len() > 20 {
-                return Err(format!("config.retry.{field} must contain at most 20 entries"));
+                return Err(format!(
+                    "config.retry.{field} must contain at most 20 entries"
+                ));
             }
             let mut seen = HashSet::with_capacity(arr.len());
             for item in arr {
@@ -1403,7 +1435,9 @@ fn validate_webhook_received_config(config: &Map<String, Value>) -> Result<(), S
                     );
                 }
                 if !is_supported_webhook_provider(raw) {
-                    return Err(format!("webhook_received.provider {raw:?} is not supported"));
+                    return Err(format!(
+                        "webhook_received.provider {raw:?} is not supported"
+                    ));
                 }
             }
             raw
@@ -1917,7 +1951,9 @@ pub fn parse_iso_duration_millis(value: &str) -> Option<f64> {
     if empty { None } else { Some(total) }
 }
 
-pub fn validate_wait_until_config(config: &Map<String, Value>) -> Result<(), (&'static str, String)> {
+pub fn validate_wait_until_config(
+    config: &Map<String, Value>,
+) -> Result<(), (&'static str, String)> {
     let has_dur = config.contains_key("duration");
     let has_until = config.contains_key("until");
     if has_dur && has_until {
@@ -1933,10 +1969,7 @@ pub fn validate_wait_until_config(config: &Map<String, Value>) -> Result<(), (&'
         ));
     }
     if has_dur {
-        let text = config
-            .get("duration")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let text = config.get("duration").and_then(Value::as_str).unwrap_or("");
         if text.trim().is_empty() {
             return Err((
                 "wait_until_invalid_duration",
@@ -2032,7 +2065,8 @@ fn validate_approval_waiting_config(
         if !(-MAX_JS_TIMESTAMP_MS..=MAX_JS_TIMESTAMP_MS).contains(&next_ms) {
             return Err((
                 "approval_invalid_nudge_interval",
-                "Approval node config.nudgeEveryMs must resolve to a supported date-time".to_owned(),
+                "Approval node config.nudgeEveryMs must resolve to a supported date-time"
+                    .to_owned(),
             ));
         }
         if has_max {
@@ -2123,7 +2157,9 @@ fn approval_nudge_floor_error(config: &Map<String, Value>) -> Result<(), (&'stat
     {
         return Err((
             "approval_nudge_interval_too_short",
-            format!("Approval node config.nudgeEveryMs must be at least {MIN_APPROVAL_NUDGE_EVERY_MS}"),
+            format!(
+                "Approval node config.nudgeEveryMs must be at least {MIN_APPROVAL_NUDGE_EVERY_MS}"
+            ),
         ));
     }
     Ok(())
@@ -2186,11 +2222,17 @@ fn walk_input(schema: &InputSchema, value: &Value, path: &str, errs: &mut Vec<St
     }
 
     if !schema.enum_values.is_empty()
-        && !schema.enum_values.iter().any(|allowed| json_deep_eq(allowed, value))
+        && !schema
+            .enum_values
+            .iter()
+            .any(|allowed| json_deep_eq(allowed, value))
     {
-        let allowed_json = serde_json::to_string(&schema.enum_values).unwrap_or_else(|_| "[]".to_owned());
+        let allowed_json =
+            serde_json::to_string(&schema.enum_values).unwrap_or_else(|_| "[]".to_owned());
         let val_json = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
-        errs.push(format!("{path} must be one of {allowed_json}, got {val_json}"));
+        errs.push(format!(
+            "{path} must be one of {allowed_json}, got {val_json}"
+        ));
     }
 
     if schema.schema_type == "object"
@@ -2600,21 +2642,14 @@ pub fn unknown_workflow_save_field(doc: &Map<String, Value>) -> Option<String> {
         "upstreamHealthSources",
         "source",
     ];
-    doc.keys()
-        .find(|k| !ALLOWED.contains(&k.as_str()))
-        .cloned()
+    doc.keys().find(|k| !ALLOWED.contains(&k.as_str())).cloned()
 }
 
 pub fn contract_field(issues: &[DomainIssue]) -> String {
     let Some(first) = issues.first() else {
         return String::new();
     };
-    first
-        .message
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_owned()
+    first.message.split(':').next().unwrap_or("").to_owned()
 }
 
 pub fn validate_upstream_tags(tags: Option<&[String]>) -> Result<Option<String>, &'static str> {

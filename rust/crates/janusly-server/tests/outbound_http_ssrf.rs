@@ -1,16 +1,14 @@
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, COOKIE, LOCATION};
 use axum::http::{HeaderMap, Response, StatusCode};
 use axum::routing::get;
-use axum::Router;
 use janusly_core::ssrf::OutboundHttpError;
-use janusly_server::outbound_http::{
-    fetch_http_target_with_policy, FetchOptions, OutboundPolicy,
-};
+use janusly_server::outbound_http::{FetchOptions, OutboundPolicy, fetch_http_target_with_policy};
 use tokio::net::TcpListener;
 
 async fn spawn_test_server(router: Router) -> String {
@@ -49,7 +47,10 @@ async fn blocks_private_and_loopback_targets_when_private_disallowed() {
         let err = fetch_http_target_with_policy(url, FetchOptions::default(), &policy)
             .await
             .expect_err("must block");
-        assert!(err.is_target_blocked(), "expected TargetBlocked for {url}, got {err:?}");
+        assert!(
+            err.is_target_blocked(),
+            "expected TargetBlocked for {url}, got {err:?}"
+        );
     }
 }
 
@@ -196,7 +197,10 @@ async fn redirect_cross_origin_strips_credentials_and_enforces_hop_limit() {
     )
     .await
     .expect_err("loop must hit redirect limit");
-    assert!(matches!(err, OutboundHttpError::RedirectLimitExceeded { .. }));
+    assert!(matches!(
+        err,
+        OutboundHttpError::RedirectLimitExceeded { .. }
+    ));
 }
 
 #[tokio::test]

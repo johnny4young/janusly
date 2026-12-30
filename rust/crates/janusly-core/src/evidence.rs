@@ -62,7 +62,10 @@ static URL_USERINFO_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static URL_QUERY_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r#"(?i){URL_QUERY_START}(?:{AUTH_SCHEME}|[^\s"'<>])+"#)).unwrap()
+    Regex::new(&format!(
+        r#"(?i){URL_QUERY_START}(?:{AUTH_SCHEME}|[^\s"'<>])+"#
+    ))
+    .unwrap()
 });
 
 static URL_SECRET_PARAM_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
@@ -149,8 +152,7 @@ static NAME_LIST_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 static QUOTED_KEY_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^\\*["'][\w.-]+\\*["']\s*:"#).unwrap());
 
-static OPEN_QUOTE_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^\\*["']"#).unwrap());
+static OPEN_QUOTE_PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\\*["']"#).unwrap());
 
 static CREDENTIAL_END_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("^{CREDENTIAL_END}")).unwrap());
@@ -178,10 +180,7 @@ pub fn scrub_guidance_secrets(value: &str) -> String {
 }
 
 fn credential_span(value: &str) -> (usize, usize) {
-    let from = OPEN_QUOTE_PATTERN
-        .find(value)
-        .map(|m| m.end())
-        .unwrap_or(0);
+    let from = OPEN_QUOTE_PATTERN.find(value).map(|m| m.end()).unwrap_or(0);
     if from == 0 {
         return (0, value.len());
     }

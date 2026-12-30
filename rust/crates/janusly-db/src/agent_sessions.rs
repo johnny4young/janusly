@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use sqlx::types::Json;
 use sqlx::PgPool;
+use sqlx::types::Json;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct AgentSessionRow {
@@ -467,11 +467,13 @@ pub async fn count_agent_session_receipt_tx(
     org_id: &str,
     id: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE agent_sessions SET event_count = event_count + 1 WHERE org_id = $1 AND id = $2")
-        .bind(org_id)
-        .bind(id)
-        .execute(conn)
-        .await?;
+    sqlx::query(
+        "UPDATE agent_sessions SET event_count = event_count + 1 WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

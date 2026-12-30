@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 use std::net::IpAddr;
 
-use http::header::{self, HeaderName, HeaderValue};
 use http::HeaderMap;
+use http::header::{self, HeaderName, HeaderValue};
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -309,16 +309,10 @@ mod tests {
     #[test]
     fn wildcard_refused_in_every_production_spelling() {
         for spelling in ["production", "Production", " production "] {
-            let policy = policy_from(&[
-                ("API_ALLOWED_ORIGINS", "*"),
-                ("JANUSLY_ENV", spelling),
-            ]);
+            let policy = policy_from(&[("API_ALLOWED_ORIGINS", "*"), ("JANUSLY_ENV", spelling)]);
             assert!(!policy.is_allowed_origin("https://attacker.example"));
         }
-        let dev = policy_from(&[
-            ("API_ALLOWED_ORIGINS", "*"),
-            ("JANUSLY_ENV", "development"),
-        ]);
+        let dev = policy_from(&[("API_ALLOWED_ORIGINS", "*"), ("JANUSLY_ENV", "development")]);
         assert!(dev.is_allowed_origin("https://attacker.example"));
     }
 
@@ -327,7 +321,10 @@ mod tests {
         let policy = policy_from(&[
             ("JANUSLY_ENV", "production"),
             ("API_ALLOWED_ORIGINS", ""),
-            ("JANUSLY_WEB_BASE_URL", "https://App.Janusly.Example:443/path"),
+            (
+                "JANUSLY_WEB_BASE_URL",
+                "https://App.Janusly.Example:443/path",
+            ),
         ]);
         assert!(policy.is_allowed_origin("https://app.janusly.example"));
         assert!(!policy.is_allowed_origin("https://attacker.example"));
@@ -352,7 +349,10 @@ mod tests {
             assert!(sources.contains(allowed), "missing {allowed}: {sources}");
         }
         for rejected in ["attacker.example", "/path", "redundant.example"] {
-            assert!(!sources.contains(rejected), "unexpected {rejected}: {sources}");
+            assert!(
+                !sources.contains(rejected),
+                "unexpected {rejected}: {sources}"
+            );
         }
     }
 
@@ -384,7 +384,10 @@ mod tests {
         policy.apply_to_response(&mut headers, Some("http://localhost:5173"), "req-1");
 
         assert_eq!(
-            headers.get_all(header::ACCESS_CONTROL_ALLOW_ORIGIN).iter().count(),
+            headers
+                .get_all(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .iter()
+                .count(),
             1
         );
         let vary_vals: Vec<&str> = headers
@@ -394,7 +397,9 @@ mod tests {
             .collect();
         assert_eq!(vary_vals, vec!["Origin", "Accept-Encoding"]);
         assert_eq!(
-            headers.get(header::SET_COOKIE).and_then(|v| v.to_str().ok()),
+            headers
+                .get(header::SET_COOKIE)
+                .and_then(|v| v.to_str().ok()),
             Some("janusly_session=abc; HttpOnly")
         );
     }

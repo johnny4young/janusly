@@ -4,39 +4,37 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use janusly_core::ai::{CallContext, GenerateTextInput};
 use janusly_core::ops_rollout::{
-    combine_recovery_autonomy_profiles, resolve_recovery_autonomy_profile, RecoveryAutonomyProfile,
-    RecoveryFailureClass,
+    RecoveryAutonomyProfile, RecoveryFailureClass, combine_recovery_autonomy_profiles,
+    resolve_recovery_autonomy_profile,
 };
 use janusly_core::orgconfig::scrub_secret_shapes;
 use janusly_core::rbac::{Mode, Source};
 use janusly_core::runstart::{new_uuid_v7, run_event_actor_id};
 use janusly_core::semantic_recovery::{
-    bounded_recovery_artifact, build_recovery_diagnosis, current_recovery_validation,
-    diagnosis_clean_text, evaluate_semantic_outcome, extract_diagnosis_details,
-    is_legal_recovery_case_transition, is_lower_hex_sha256, is_person_mode,
-    is_recovery_case_artifact_kind, is_recovery_case_terminal_state,
-    normalize_diagnosis_evidence, parse_diagnosis_enrichment,
+    DIAGNOSIS_MAX_OUTPUT_BYTES, DIAGNOSIS_MAX_OUTPUT_UNITS, DIAGNOSIS_SYSTEM_PROMPT,
+    DiagnosisEnrichment, RECOVERY_REASON_MAX_RUNES, RecoveryCaseEvidenceRef,
+    RecoveryCaseTransitionReceipt, RecoveryDiagnosisFacts, SEMANTIC_RECOVERY_CASE_SOURCE,
+    SemanticOutcomeViolation, SemanticRecoveryCandidatePayload, SemanticRecoveryCandidateTarget,
+    SemanticRecoveryValidationPayload, SimilarCases, bounded_recovery_artifact,
+    build_recovery_diagnosis, current_recovery_validation, diagnosis_clean_text,
+    evaluate_semantic_outcome, extract_diagnosis_details, is_legal_recovery_case_transition,
+    is_lower_hex_sha256, is_person_mode, is_recovery_case_artifact_kind,
+    is_recovery_case_terminal_state, normalize_diagnosis_evidence, parse_diagnosis_enrichment,
     parse_semantic_recovery_candidate_payload, parse_semantic_recovery_validation_payload,
     prepare_semantic_replacement, semantic_recovery_replacement_path, stable_semantic_id,
-    validate_recovery_case_transition_receipt, DiagnosisEnrichment, RecoveryCaseEvidenceRef,
-    RecoveryCaseTransitionReceipt, RecoveryDiagnosisFacts, SemanticOutcomeViolation,
-    SemanticRecoveryCandidatePayload, SemanticRecoveryCandidateTarget,
-    SemanticRecoveryValidationPayload, SimilarCases, DIAGNOSIS_MAX_OUTPUT_BYTES,
-    DIAGNOSIS_MAX_OUTPUT_UNITS, DIAGNOSIS_SYSTEM_PROMPT, RECOVERY_REASON_MAX_RUNES,
-    SEMANTIC_RECOVERY_CASE_SOURCE,
+    validate_recovery_case_transition_receipt,
 };
-use janusly_db::credentials::{insert_audit_log_row_tx, NewAuditLog};
-use janusly_db::ops_rollout::{
-    self as db_or, RecoveryCaseArtifactRow, RecoveryCaseDetailRow,
-};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row_tx};
+use janusly_db::ops_rollout::{self as db_or, RecoveryCaseArtifactRow, RecoveryCaseDetailRow};
 use janusly_db::run_lifecycle::{self as db_rl, NewRunEventRow};
 use janusly_db::runs as db_runs;
 use janusly_db::semantic_recovery::{self as db_sr, RecoveryApprovalGrantRow};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::ai_runtime::{gate_budget, resolve_ai_config};
 use crate::auth::AuthContext;
 use crate::ratelimit::RateLimitOptions;
@@ -44,7 +42,6 @@ use crate::run_engine::{
     load_approvals_require_second_person_tx, run_context_from_rows, run_snapshot_from_input_json,
     safe_persist_value, schedule_downstream_tx,
 };
-use crate::AppState;
 
 const EVENT_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
 
@@ -125,9 +122,7 @@ pub async fn load_recovery_diagnosis_facts(
     let mut facts = RecoveryDiagnosisFacts {
         language: language.to_owned(),
         message: case_row.message.clone(),
-        details: extract_diagnosis_details(
-            case_row.details_json.as_ref().map(|j| j.0.get()),
-        ),
+        details: extract_diagnosis_details(case_row.details_json.as_ref().map(|j| j.0.get())),
         run_id: case_row.run_id.clone(),
         source_node_id: case_row.source_node_id.clone(),
         detector_id: case_row.detector_id.clone(),
@@ -346,13 +341,12 @@ async fn advance_recovery_case(
         .await
         .map_err(|_| SemanticRecoveryError::Internal)?;
 
-    let mut current = match db_sr::get_recovery_case_for_update_tx(&mut tx, &ctx.org_id, case_id)
-        .await
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => return Err(SemanticRecoveryError::NotFound),
-        Err(_) => return Err(SemanticRecoveryError::Internal),
-    };
+    let mut current =
+        match db_sr::get_recovery_case_for_update_tx(&mut tx, &ctx.org_id, case_id).await {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(SemanticRecoveryError::NotFound),
+            Err(_) => return Err(SemanticRecoveryError::Internal),
+        };
     if current.revision != expected_revision || current.state != steps[0].from {
         return Err(SemanticRecoveryError::Conflict);
     }
@@ -500,7 +494,10 @@ pub async fn diagnose_recovery_case(
     language: &str,
     enrichment: Option<DiagnosisEnrichment>,
 ) -> Result<DiagnoseResult, SemanticRecoveryError> {
-    if ctx.org_id.is_empty() || ctx.user_id.is_empty() || case_id.is_empty() || expected_revision < 1
+    if ctx.org_id.is_empty()
+        || ctx.user_id.is_empty()
+        || case_id.is_empty()
+        || expected_revision < 1
     {
         return Err(SemanticRecoveryError::InputInvalid);
     }
@@ -715,7 +712,10 @@ pub async fn create_recovery_candidates(
     manual_replacement: Option<&ManualReplacementInput>,
     accept_loss_reason: &str,
 ) -> Result<CreateCandidatesResult, SemanticRecoveryError> {
-    if ctx.org_id.is_empty() || ctx.user_id.is_empty() || case_id.is_empty() || expected_revision < 1
+    if ctx.org_id.is_empty()
+        || ctx.user_id.is_empty()
+        || case_id.is_empty()
+        || expected_revision < 1
     {
         return Err(SemanticRecoveryError::InputInvalid);
     }
@@ -774,11 +774,13 @@ async fn evaluate_semantic_recovery_candidate(
     if case_row.source != SEMANTIC_RECOVERY_CASE_SOURCE {
         return Err(SemanticRecoveryError::Conflict);
     }
-    let artifact = match db_sr::get_recovery_case_artifact(pool, org_id, case_id, candidate_artifact_id).await {
-        Ok(Some(row)) if row.kind == "candidate" => row,
-        Ok(_) => return Err(SemanticRecoveryError::Conflict),
-        Err(_) => return Err(SemanticRecoveryError::Internal),
-    };
+    let artifact =
+        match db_sr::get_recovery_case_artifact(pool, org_id, case_id, candidate_artifact_id).await
+        {
+            Ok(Some(row)) if row.kind == "candidate" => row,
+            Ok(_) => return Err(SemanticRecoveryError::Conflict),
+            Err(_) => return Err(SemanticRecoveryError::Internal),
+        };
     let mut result = SemanticRecoveryValidationPayload {
         candidate_artifact_id: artifact.id.clone(),
         candidate_sha256: artifact.payload_sha256.clone(),
@@ -811,7 +813,8 @@ async fn evaluate_semantic_recovery_candidate(
             };
             if &target.workflow_id != wf_id
                 || target.workflow_version_id != case_row.workflow_version_id
-                || (candidate.kind == "adjust_detector" && target.detector_id != case_row.detector_id)
+                || (candidate.kind == "adjust_detector"
+                    && target.detector_id != case_row.detector_id)
             {
                 return Err(SemanticRecoveryError::InputInvalid);
             }
@@ -922,7 +925,8 @@ pub async fn validate_recovery_case_candidate(
         },
     ];
     let passed = validation.passed;
-    let val_json = serde_json::to_value(&validation).map_err(|_| SemanticRecoveryError::Internal)?;
+    let val_json =
+        serde_json::to_value(&validation).map_err(|_| SemanticRecoveryError::Internal)?;
     let advanced = advance_recovery_case(
         pool,
         ctx,
@@ -1147,17 +1151,14 @@ pub async fn resolve_semantic_outcome_case(
     db_rl::acquire_run_completion_lock_tx(&mut tx, &snapshot.run_id)
         .await
         .map_err(|_| SemanticRecoveryError::Internal)?;
-    let locked_run = match db_sr::lock_run_for_semantic_resolution_tx(
-        &mut tx,
-        &snapshot.run_id,
-        &ctx.org_id,
-    )
-    .await
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => return Err(SemanticRecoveryError::Conflict),
-        Err(_) => return Err(SemanticRecoveryError::Internal),
-    };
+    let locked_run =
+        match db_sr::lock_run_for_semantic_resolution_tx(&mut tx, &snapshot.run_id, &ctx.org_id)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(SemanticRecoveryError::Conflict),
+            Err(_) => return Err(SemanticRecoveryError::Internal),
+        };
     let locked_nodes =
         db_sr::lock_run_nodes_for_semantic_resolution_tx(&mut tx, &snapshot.run_id, &ctx.org_id)
             .await
@@ -1317,12 +1318,10 @@ pub async fn resolve_semantic_outcome_case(
         if !autonomy.capabilities.apply_with_approval {
             return Err(SemanticRecoveryError::PolicyBlocked(Box::new(autonomy)));
         }
-        let (persisted_output, state_str) =
-            prepare_semantic_replacement(candidate.output.as_ref()).map_err(|reason| {
-                SemanticRecoveryError::OutputInvalid {
-                    reason: reason.to_owned(),
-                    violations: Vec::new(),
-                }
+        let (persisted_output, state_str) = prepare_semantic_replacement(candidate.output.as_ref())
+            .map_err(|reason| SemanticRecoveryError::OutputInvalid {
+                reason: reason.to_owned(),
+                violations: Vec::new(),
             })?;
         let eval = evaluate_semantic_outcome(
             Some(contract),
@@ -1961,7 +1960,8 @@ pub(crate) async fn record_recovery_impact_tx(
     else {
         return Ok(());
     };
-    let Some(dlq) = db_sr::get_dead_letter_for_impact_tx(tx, dead_letter_id, run_id, node_id).await?
+    let Some(dlq) =
+        db_sr::get_dead_letter_for_impact_tx(tx, dead_letter_id, run_id, node_id).await?
     else {
         return Ok(());
     };
@@ -1999,8 +1999,8 @@ pub(crate) async fn record_recovery_impact_tx(
         .filter(|s| !s.is_empty())
         .unwrap_or("system");
 
-    if let Some(item) = db_sr::find_recovery_item_for_dead_letter_tx(tx, &dlq.org_id, dead_letter_id)
-        .await?
+    if let Some(item) =
+        db_sr::find_recovery_item_for_dead_letter_tx(tx, &dlq.org_id, dead_letter_id).await?
         && item.status != "resolved"
     {
         let first_action_at = dlq

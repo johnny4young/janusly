@@ -282,7 +282,9 @@ pub fn json_number(v: f64) -> Value {
     if v.is_finite() && v.fract() == 0.0 && v >= (i64::MIN as f64) && v <= (i64::MAX as f64) {
         return Value::Number(Number::from(v as i64));
     }
-    Number::from_f64(v).map(Value::Number).unwrap_or(Value::Null)
+    Number::from_f64(v)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
 }
 
 fn trim_float(v: f64) -> String {
@@ -2124,7 +2126,12 @@ mod tests {
     #[test]
     fn rejects_secret_shapes_in_guidance_and_strings() {
         let def = get_definition("ai.operatorGuidance").unwrap();
-        let fake_jwt = format!("eyJ{}.eyJ{}.sig{}", "a".repeat(12), "b".repeat(12), "c".repeat(12));
+        let fake_jwt = format!(
+            "eyJ{}.eyJ{}.sig{}",
+            "a".repeat(12),
+            "b".repeat(12),
+            "c".repeat(12)
+        );
         assert!(normalize(def, &Value::String(fake_jwt)).is_err());
         assert!(normalize(def, &Value::String("Prefer concise summaries.".to_owned())).is_ok());
     }

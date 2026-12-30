@@ -193,7 +193,10 @@ mod tests {
     #[test]
     fn extracts_primary_email_across_workos_shapes() {
         let direct = json!({ "email": "a@example.com" });
-        assert_eq!(scim_primary_email(direct.as_object().unwrap()), "a@example.com");
+        assert_eq!(
+            scim_primary_email(direct.as_object().unwrap()),
+            "a@example.com"
+        );
 
         let arr = json!({
             "emails": [

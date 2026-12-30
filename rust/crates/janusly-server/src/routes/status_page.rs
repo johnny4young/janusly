@@ -9,10 +9,8 @@ use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use janusly_core::rbac::Role;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
-use janusly_db::org_extras::{
-    self as db_extra, PublicStatusPageRow, StatusPageDailyStatRow,
-};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
+use janusly_db::org_extras::{self as db_extra, PublicStatusPageRow, StatusPageDailyStatRow};
 use janusly_db::workflow_meta as db_meta;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
@@ -20,7 +18,7 @@ use uuid::Uuid;
 
 use crate::auth::RouteGate;
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::authenticate_and_gate;
 use crate::{AppState, RequestId};
 
@@ -283,7 +281,10 @@ pub async fn serve_public_status_page(
                     header::CONTENT_TYPE,
                     HeaderValue::from_static("text/plain; charset=utf-8"),
                 )
-                .header(header::RETRY_AFTER, HeaderValue::from(limited.retry_after_sec))
+                .header(
+                    header::RETRY_AFTER,
+                    HeaderValue::from(limited.retry_after_sec),
+                )
                 .body(Body::from("rate limited\n"))
                 .expect("429 response must build");
         }
@@ -396,10 +397,11 @@ async fn load_status_page(
     let days = db_extra::list_status_page_daily_stats(pool, &page.org_id, &page.workflow_id)
         .await
         .map_err(|_| ())?;
-    let last_success = db_extra::get_status_page_last_success(pool, &page.org_id, &page.workflow_id)
-        .await
-        .ok()
-        .flatten();
+    let last_success =
+        db_extra::get_status_page_last_success(pool, &page.org_id, &page.workflow_id)
+            .await
+            .ok()
+            .flatten();
     let entry = CachedSnapshot {
         page,
         days,

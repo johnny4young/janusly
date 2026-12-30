@@ -1,17 +1,17 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::grammar::{evaluate_expression, validate_stored_expression, Scope};
+use crate::grammar::{Scope, evaluate_expression, validate_stored_expression};
 use crate::ops_rollout::{
-    resolve_recovery_autonomy_profile, RecoveryAutonomyProfile, RecoveryFailureClass,
-    RECOVERY_QUALIFICATION_DATASET_VERSION,
+    RECOVERY_QUALIFICATION_DATASET_VERSION, RecoveryAutonomyProfile, RecoveryFailureClass,
+    resolve_recovery_autonomy_profile,
 };
 use crate::workflow::{
-    has_approval_ancestor, is_sensitive_action, node_may_have_effect, parse_workflow, Edge, Node,
-    RecoveryContract, RecoverySemanticFixture, Workflow, DSL_VERSION,
+    DSL_VERSION, Edge, Node, RecoveryContract, RecoverySemanticFixture, Workflow,
+    has_approval_ancestor, is_sensitive_action, node_may_have_effect, parse_workflow,
 };
 use crate::workflow_validate::{is_platform_node_type, validate_input_value};
 
@@ -416,8 +416,10 @@ pub fn qualify_recovery_candidate(
 ) -> QualificationSummary {
     let baseline_contract = qualification_contract(baseline);
     let candidate_contract = qualification_contract(candidate);
-    let baseline_fixtures = baseline_contract.map(|c| c.failure.semantic.evaluation_fixtures.as_slice());
-    let candidate_fixtures = candidate_contract.map(|c| c.failure.semantic.evaluation_fixtures.as_slice());
+    let baseline_fixtures =
+        baseline_contract.map(|c| c.failure.semantic.evaluation_fixtures.as_slice());
+    let candidate_fixtures =
+        candidate_contract.map(|c| c.failure.semantic.evaluation_fixtures.as_slice());
     let digest = dataset_digest(baseline_fixtures, candidate_fixtures);
 
     if baseline_contract.is_none() && candidate_contract.is_none() {
@@ -645,7 +647,10 @@ pub fn parse_technical_recovery_workflow(raw: &[u8]) -> Option<TechnicalRecovery
         res.insert("tags".to_owned(), Value::Array(Vec::new()));
         if let Some(desc_v) = obj.get("description") {
             let desc = desc_v.as_str()?;
-            res.insert("description".to_owned(), Value::String(desc.trim().to_owned()));
+            res.insert(
+                "description".to_owned(),
+                Value::String(desc.trim().to_owned()),
+            );
         }
         if let Some(tags_v) = obj.get("tags") {
             let arr = tags_v.as_array()?;
@@ -692,7 +697,10 @@ pub fn parse_technical_recovery_workflow(raw: &[u8]) -> Option<TechnicalRecovery
     }
 
     let mut scope = Map::new();
-    scope.insert("dslVersion".to_owned(), Value::String(wf.dsl_version.clone()));
+    scope.insert(
+        "dslVersion".to_owned(),
+        Value::String(wf.dsl_version.clone()),
+    );
     if document.contains_key("id") {
         scope.insert("id".to_owned(), Value::String(wf.id.clone()));
     }
@@ -724,7 +732,10 @@ fn nodes_equal(a: &Node, b: &Node) -> bool {
     a.id == b.id
         && a.node_type == b.node_type
         && a.label == b.label
-        && json_deep_eq(&Value::Object(a.config.clone()), &Value::Object(b.config.clone()))
+        && json_deep_eq(
+            &Value::Object(a.config.clone()),
+            &Value::Object(b.config.clone()),
+        )
 }
 
 fn equal_config_without_retry(before: &Map<String, Value>, after: &Map<String, Value>) -> bool {
@@ -816,10 +827,15 @@ pub fn classify_technical_recovery_repair(
     removed.sort();
     changed.sort();
 
-    let edges_equal = equal_technical_edge_sets(&original.workflow.edges, &candidate.workflow.edges);
+    let edges_equal =
+        equal_technical_edge_sets(&original.workflow.edges, &candidate.workflow.edges);
     if !added.is_empty() || !removed.is_empty() || !edges_equal {
         // Exact single approval insertion before failing_node_id
-        if added.len() == 1 && removed.is_empty() && changed.is_empty() && orig_nodes.contains_key(failing_node_id) {
+        if added.len() == 1
+            && removed.is_empty()
+            && changed.is_empty()
+            && orig_nodes.contains_key(failing_node_id)
+        {
             let approval = cand_nodes[added[0]];
             let msg_ok = approval
                 .config
@@ -968,12 +984,9 @@ pub fn evaluate_technical_recovery_autonomy(
             .contract
             .is_some_and(|c| c.approval.production_mutation == "autonomous_level_4");
     let repair_ready = !input.repair_class.is_empty()
-        && input.contract.is_some_and(|c| {
-            c.repairs
-                .allowed
-                .iter()
-                .any(|r| r == input.repair_class)
-        })
+        && input
+            .contract
+            .is_some_and(|c| c.repairs.allowed.iter().any(|r| r == input.repair_class))
         && narrow.is_some_and(|n| {
             n.allowed_repair_classes
                 .iter()
@@ -983,8 +996,8 @@ pub fn evaluate_technical_recovery_autonomy(
         evidence_rank(evidence_level) >= evidence_rank(m)
             && supports_autonomous_recovery(evidence_level)
     });
-    let prior_ready =
-        narrow.is_some_and(|n| input.prior_verified_recoveries >= n.minimum_prior_verified_recoveries);
+    let prior_ready = narrow
+        .is_some_and(|n| input.prior_verified_recoveries >= n.minimum_prior_verified_recoveries);
     let blast_ready = narrow.is_some_and(|n| {
         input.affected_executions >= 1 && input.affected_executions <= n.max_affected_executions
     });
@@ -1032,7 +1045,13 @@ pub fn evaluate_technical_recovery_autonomy(
         .unwrap_or(Value::Null);
 
     let factors = vec![
-        factor("policy", policy_ready, policy_reason, policy_actual, json!(4)),
+        factor(
+            "policy",
+            policy_ready,
+            policy_reason,
+            policy_actual,
+            json!(4),
+        ),
         factor(
             "repair_scope",
             repair_ready,
@@ -1133,7 +1152,13 @@ mod tests {
             br#"{"dslVersion":"1.0","nodes":[{"id":"call","type":"http","config":{"url":"https://api.example.com"}}],"edges":[]}"#,
         )
         .unwrap();
-        assert_eq!(classify_technical_recovery_repair(&orig, &retry, "call"), "retry");
-        assert_eq!(classify_technical_recovery_repair(&orig, &cfg, "call"), "config_patch");
+        assert_eq!(
+            classify_technical_recovery_repair(&orig, &retry, "call"),
+            "retry"
+        );
+        assert_eq!(
+            classify_technical_recovery_repair(&orig, &cfg, "call"),
+            "config_patch"
+        );
     }
 }

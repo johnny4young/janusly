@@ -207,13 +207,23 @@ mod tests {
                 {"name": "Webhooks", "status": "partial_outage"}
             ]
         });
-        let res = parse_feed("statuspage_io", &["api".to_owned(), "Webhooks".to_owned()], Some(&doc), 200);
+        let res = parse_feed(
+            "statuspage_io",
+            &["api".to_owned(), "Webhooks".to_owned()],
+            Some(&doc),
+            200,
+        );
         assert!(res.ok);
         assert_eq!(res.status, "partial_outage");
         assert!(res.degraded);
         assert_eq!(res.components.len(), 2);
 
-        let missing = parse_feed("statuspage_io", &["Nonexistent".to_owned()], Some(&doc), 200);
+        let missing = parse_feed(
+            "statuspage_io",
+            &["Nonexistent".to_owned()],
+            Some(&doc),
+            200,
+        );
         assert!(!missing.ok);
         assert_eq!(missing.reason, "component_not_found");
     }

@@ -4,12 +4,12 @@
 use std::fmt::Write as _;
 use std::io::Read as _;
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::header::{self, HeaderValue};
 use axum::http::{Response, StatusCode};
 use axum::routing::get;
-use axum::Router;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -58,9 +58,8 @@ impl BuildIdentity {
         artifact_sha256: String,
         built_at: String,
     ) -> Self {
-        let verified = is_real_git_oid(&commit)
-            && is_real_git_oid(&tree)
-            && is_hex_len(&artifact_sha256, 64);
+        let verified =
+            is_real_git_oid(&commit) && is_real_git_oid(&tree) && is_hex_len(&artifact_sha256, 64);
         Self {
             verified,
             commit,
@@ -122,7 +121,10 @@ async fn build_handler(State(state): State<InternalServerState>) -> Response<Bod
     let body = serde_json::to_vec(&state.identity).unwrap_or_else(|_| b"{}".to_vec());
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )
         .header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
         .body(Body::from(body))
         .expect("build response")

@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
@@ -9,22 +9,22 @@ use chrono::{Duration as ChronoDuration, Utc};
 use janusly_core::browsersession;
 use janusly_core::rbac::Role;
 use janusly_core::ssostate::{
-    self, build_workos_authorize_url, WORKOS_API_VERSION, WORKOS_DEFAULT_AUTHORIZE_URL,
-    WORKOS_DEFAULT_TOKEN_URL,
+    self, WORKOS_API_VERSION, WORKOS_DEFAULT_AUTHORIZE_URL, WORKOS_DEFAULT_TOKEN_URL,
+    build_workos_authorize_url,
 };
 use janusly_core::wire::{format_millis_utc, raw_or_null};
-use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::sso::{self as db_sso, SsoConnectionRow};
 use rand::RngCore;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::RouteGate;
-use crate::outbound_http::{fetch_http_target, FetchOptions};
+use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::status_page::client_address;
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
@@ -351,6 +351,14 @@ pub async fn update_sso_connection(
                 None,
             ));
         }
+        Err(err) if is_unique_violation(&err) => {
+            return write_unversioned(OpResult::error(
+                StatusCode::CONFLICT,
+                "sso_connection_exists",
+                "SSO providerConnectionId is already registered",
+                None,
+            ));
+        }
         Err(_) => return write_unversioned(OpResult::internal_error()),
     };
 
@@ -470,7 +478,10 @@ pub async fn start_sso(
     let pool = resolver.pool();
 
     if let Some(limiter) = state.limiter.as_ref() {
-        let key = format!("ip:{}", client_address(&headers, peer.map(|Extension(c)| c.0)));
+        let key = format!(
+            "ip:{}",
+            client_address(&headers, peer.map(|Extension(c)| c.0))
+        );
         if let Err(limit) = limiter.enforce(&key, SSO_START_LIMIT).await {
             let mut resp = write_unversioned(OpResult::error(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -640,7 +651,10 @@ enum ExchangeError {
     Other,
 }
 
-async fn exchange_workos_code(code: &str, redirect_uri: &str) -> Result<WorkOsProfile, ExchangeError> {
+async fn exchange_workos_code(
+    code: &str,
+    redirect_uri: &str,
+) -> Result<WorkOsProfile, ExchangeError> {
     let client_id = std::env::var("WORKOS_CLIENT_ID").unwrap_or_default();
     let api_key = std::env::var("WORKOS_API_KEY").unwrap_or_default();
     if client_id.is_empty() || api_key.is_empty() {
@@ -692,8 +706,8 @@ async fn exchange_workos_code(code: &str, redirect_uri: &str) -> Result<WorkOsPr
         #[serde(default)]
         connection_id: String,
     }
-    let parsed: TokenResp =
-        serde_json::from_str(&result.body).map_err(|_| ExchangeError::Status(result.status_code))?;
+    let parsed: TokenResp = serde_json::from_str(&result.body)
+        .map_err(|_| ExchangeError::Status(result.status_code))?;
     let Some(profile) = parsed.profile else {
         return Err(ExchangeError::Status(result.status_code));
     };
@@ -916,31 +930,31 @@ pub async fn callback_sso(
         )));
     }
 
-    let session_ttl = match evaluate_sso_callback_policy(pool, &sso_state.org_id, &profile.email).await
-    {
-        Ok(ttl) => ttl,
-        Err(policy_key) => {
-            let mut meta = Map::new();
-            meta.insert("policyKey".to_owned(), Value::String(policy_key.to_owned()));
-            audit_sso_callback_failed(
-                pool,
-                &sso_state.org_id,
-                &profile.id,
-                &connection.id,
-                "policy_rejected",
-                meta,
-            )
-            .await;
-            let mut params = Map::new();
-            params.insert("policyKey".to_owned(), Value::String(policy_key.to_owned()));
-            return attach_clear_sso_cookie(write_unversioned(OpResult::error(
-                StatusCode::FORBIDDEN,
-                "sso_policy_violation",
-                format!("SSO login blocked by org policy ({policy_key})"),
-                Some(params),
-            )));
-        }
-    };
+    let session_ttl =
+        match evaluate_sso_callback_policy(pool, &sso_state.org_id, &profile.email).await {
+            Ok(ttl) => ttl,
+            Err(policy_key) => {
+                let mut meta = Map::new();
+                meta.insert("policyKey".to_owned(), Value::String(policy_key.to_owned()));
+                audit_sso_callback_failed(
+                    pool,
+                    &sso_state.org_id,
+                    &profile.id,
+                    &connection.id,
+                    "policy_rejected",
+                    meta,
+                )
+                .await;
+                let mut params = Map::new();
+                params.insert("policyKey".to_owned(), Value::String(policy_key.to_owned()));
+                return attach_clear_sso_cookie(write_unversioned(OpResult::error(
+                    StatusCode::FORBIDDEN,
+                    "sso_policy_violation",
+                    format!("SSO login blocked by org policy ({policy_key})"),
+                    Some(params),
+                )));
+            }
+        };
 
     let Ok(mut tx) = pool.begin().await else {
         return attach_clear_sso_cookie(write_unversioned(OpResult::error(
@@ -953,8 +967,14 @@ pub async fn callback_sso(
     let member_id = Uuid::new_v4().to_string();
     let email_opt = (!profile.email.is_empty()).then_some(profile.email.as_str());
     let persist_res: Result<String, sqlx::Error> = async {
-        db_sso::upsert_sso_membership_tx(&mut tx, &member_id, &sso_state.org_id, &profile.id, email_opt)
-            .await?;
+        db_sso::upsert_sso_membership_tx(
+            &mut tx,
+            &member_id,
+            &sso_state.org_id,
+            &profile.id,
+            email_opt,
+        )
+        .await?;
         let audit_id = Uuid::new_v4().to_string();
         let meta = json!({
             "via": "workos",

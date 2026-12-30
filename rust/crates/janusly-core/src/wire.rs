@@ -105,7 +105,8 @@ pub struct SearchQueryError {
 
 /// Parses and validates bounded text search queries.
 pub fn parse_text_search_query(raw: &str, field: &str) -> Result<String, SearchQueryError> {
-    let value = raw.trim_matches(|c: char| c == '\u{FEFF}' || (c != '\u{0085}' && c.is_whitespace()));
+    let value =
+        raw.trim_matches(|c: char| c == '\u{FEFF}' || (c != '\u{0085}' && c.is_whitespace()));
     if value.is_empty() {
         return Ok(String::new());
     }

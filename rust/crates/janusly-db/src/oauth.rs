@@ -478,14 +478,12 @@ pub async fn mark_agent_client_oauth_tx(
     id: &str,
     oauth_client_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE agent_clients SET oauth_client_id = $3 WHERE org_id = $1 AND id = $2",
-    )
-    .bind(org_id)
-    .bind(id)
-    .bind(oauth_client_id)
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query("UPDATE agent_clients SET oauth_client_id = $3 WHERE org_id = $1 AND id = $2")
+        .bind(org_id)
+        .bind(id)
+        .bind(oauth_client_id)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

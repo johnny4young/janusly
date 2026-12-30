@@ -261,7 +261,10 @@ pub fn normalize(err_value: &Value, ctx: SignatureContext<'_>) -> SignatureResul
 
     // 7. Fallback
     SignatureResult {
-        signature: truncate(&scrub_secret_shapes(&message), FALLBACK_SIGNATURE_MAX_LENGTH),
+        signature: truncate(
+            &scrub_secret_shapes(&message),
+            FALLBACK_SIGNATURE_MAX_LENGTH,
+        ),
         category: "unknown",
         suggested_owner: "workflow_author",
     }

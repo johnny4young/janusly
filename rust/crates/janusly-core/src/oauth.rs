@@ -1,8 +1,8 @@
 use std::net::IpAddr;
 use std::sync::LazyLock;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngCore;
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -98,9 +98,7 @@ pub fn scope_names() -> Vec<String> {
 pub fn scope_string(capabilities: &[String]) -> String {
     capabilities
         .iter()
-        .filter(|cap| {
-            Capability::parse(cap).is_some_and(|c| GRANTABLE.contains(&c))
-        })
+        .filter(|cap| Capability::parse(cap).is_some_and(|c| GRANTABLE.contains(&c)))
         .map(|cap| format!("{SCOPE_PREFIX}{cap}"))
         .collect::<Vec<_>>()
         .join(" ")
@@ -196,7 +194,9 @@ fn valid_redirect_with_env(raw: &str, allowed_hosts_env: &str) -> bool {
     }
     let hostname = parsed.host_str().unwrap_or("");
     match parsed.scheme() {
-        "https" => loopback_host(hostname) || redirect_host_allowed_with_env(hostname, allowed_hosts_env),
+        "https" => {
+            loopback_host(hostname) || redirect_host_allowed_with_env(hostname, allowed_hosts_env)
+        }
         "http" => loopback_host(hostname),
         _ => false,
     }
@@ -306,12 +306,18 @@ mod tests {
         let challenge = URL_SAFE_NO_PAD.encode(hasher.finalize());
         assert!(valid_challenge(&challenge));
         assert!(pkce_matches(verifier, &challenge));
-        assert!(!pkce_matches("wrong-verifier-padding-to-43-characters-minimum", &challenge));
+        assert!(!pkce_matches(
+            "wrong-verifier-padding-to-43-characters-minimum",
+            &challenge
+        ));
     }
 
     #[test]
     fn redirect_validation_and_loopback_port_matching() {
-        assert!(valid_redirect_with_env("http://127.0.0.1:49876/callback", ""));
+        assert!(valid_redirect_with_env(
+            "http://127.0.0.1:49876/callback",
+            ""
+        ));
         assert!(valid_redirect_with_env("http://localhost:3000/cb", ""));
         assert!(!valid_redirect_with_env("http://example.com/cb", ""));
         assert!(valid_redirect_with_env("https://app.example.com/cb", ""));
@@ -319,11 +325,17 @@ mod tests {
             "https://evil.example.com/cb",
             "app.example.com"
         ));
-        assert!(!valid_redirect_with_env("https://app.example.com/cb#frag", ""));
+        assert!(!valid_redirect_with_env(
+            "https://app.example.com/cb#frag",
+            ""
+        ));
 
         let registered = vec!["http://127.0.0.1:1234/cb".to_owned()];
         assert!(redirect_matches(&registered, "http://127.0.0.1:5678/cb"));
-        assert!(!redirect_matches(&registered, "http://127.0.0.1:5678/other"));
+        assert!(!redirect_matches(
+            &registered,
+            "http://127.0.0.1:5678/other"
+        ));
     }
 
     #[test]
@@ -331,7 +343,11 @@ mod tests {
         assert_eq!(parse_scopes(""), Some(vec!["read".to_owned()]));
         assert_eq!(
             parse_scopes("janusly:propose janusly:test"),
-            Some(vec!["read".to_owned(), "propose".to_owned(), "test".to_owned()])
+            Some(vec![
+                "read".to_owned(),
+                "propose".to_owned(),
+                "test".to_owned()
+            ])
         );
         assert_eq!(parse_scopes("janusly:report"), None);
         assert_eq!(

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
@@ -13,7 +13,7 @@ use janusly_core::wire::format_millis_utc;
 use janusly_db::billing::{
     self as db_bill, BillingBreakdownQuery, BillingBreakdownRow, UpsertWorkflowBudgetParams,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::org_admin as db_org;
 use regex::Regex;
 use serde::Deserialize;
@@ -22,7 +22,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -51,12 +51,12 @@ pub async fn get_billing_usage(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(billing_usage_core(&state, &ctx, &uri).await)
 }
 
@@ -67,12 +67,12 @@ pub async fn export_billing_usage(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     billing_usage_export_core(&state, &ctx, &uri).await
 }
 
@@ -83,12 +83,12 @@ pub async fn get_billing_budget(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(billing_budget_core(&state, &ctx, &uri).await)
 }
 
@@ -262,7 +262,8 @@ async fn billing_usage_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> O
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
             .await?;
-        let sum_rows = db_bill::sum_usage_events_for_billing_tx(&mut tx, &ctx.org_id, since).await?;
+        let sum_rows =
+            db_bill::sum_usage_events_for_billing_tx(&mut tx, &ctx.org_id, since).await?;
         let mut summary = Map::with_capacity(sum_rows.len());
         let mut event_count = 0i64;
         for row in sum_rows {
@@ -392,9 +393,7 @@ async fn billing_usage_export_core(
             cells.push(csv_cell_value(bucket.get(field).unwrap_or(&Value::Null)));
         }
         for lfield in ["p50Ms", "p95Ms", "avgMs"] {
-            let v = latency
-                .and_then(|l| l.get(lfield))
-                .unwrap_or(&Value::Null);
+            let v = latency.and_then(|l| l.get(lfield)).unwrap_or(&Value::Null);
             cells.push(csv_cell_value(v));
         }
         lines.push(cells.join(","));
@@ -546,11 +545,7 @@ fn combine_scoped(org: BudgetCheckResult, wf: BudgetCheckResult) -> BudgetCheckR
     wf
 }
 
-async fn check_scoped_budget(
-    pool: &PgPool,
-    org_id: &str,
-    workflow_id: &str,
-) -> BudgetCheckResult {
+async fn check_scoped_budget(pool: &PgPool, org_id: &str, workflow_id: &str) -> BudgetCheckResult {
     let org_res = check_org_budget(pool, org_id).await;
     if workflow_id.is_empty() {
         return org_res;

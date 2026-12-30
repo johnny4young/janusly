@@ -3,53 +3,52 @@ use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use janusly_core::ai::{
-    parse_json_value_bounded, safe_persist_payload, CallContext, GenerateTextInput,
+    CallContext, GenerateTextInput, parse_json_value_bounded, safe_persist_payload,
 };
 use janusly_core::config::is_production;
 use janusly_core::grammar::{
-    evaluate_expression, project_workflow_outputs, validate_stored_expression, Scope,
+    Scope, evaluate_expression, project_workflow_outputs, validate_stored_expression,
 };
 use janusly_core::orgconfig::{
-    get_definition, resolve_one, scrub_secret_shapes, APPROVALS_REQUIRE_SECOND_PERSON_KEY,
+    APPROVALS_REQUIRE_SECOND_PERSON_KEY, get_definition, resolve_one, scrub_secret_shapes,
 };
 use janusly_core::rbac::Mode;
 use janusly_core::runstart::{
-    apply_healing_patch, apply_input_defaults, auto_healing_node_eligible,
-    clone_runtime_failure_workflow, collect_relatives, consumes_human_decision,
-    dead_letter_signature, deps_doomed, deps_satisfied, deterministic_healing_patch,
-    draft_step_scope, effective_reaper_threshold_secs, extract_subworkflow_child_run_id,
-    idempotency_matches, is_open_node_status, is_terminal_run_status, loop_config_digest,
-    new_uuid_v7, node_failure_handled, project_healing_patch, run_event_actor_id,
-    sandbox_seed_plan, start_actor, start_request_hash, validate_input_value,
-    workflow_documents_equal, workflow_rollout_bucket, workflows_exact_equal, LoopProgressSummary,
-    LoopReplayConfirmationError, RerunPlan, RerunRejection, RerunSeed, CODE_ADHOC_DISABLED,
-    CODE_CIRCUIT_PAUSED, CODE_IDEMPOTENCY_MISMATCH, CODE_NOT_PRODUCTION_READY,
+    CODE_ADHOC_DISABLED, CODE_CIRCUIT_PAUSED, CODE_IDEMPOTENCY_MISMATCH, CODE_NOT_PRODUCTION_READY,
     CODE_UPSTREAM_DEGRADED, CODE_VALIDATION_FAILED, CODE_VERSION_MISMATCH, CODE_WORKFLOW_PAUSED,
-    DRAFT_TEST_EVIDENCE, ENGINE_ACTOR_ID, RERUN_LINK_KIND, RUNTIME_DRILL_SECRET_NAME,
+    DRAFT_TEST_EVIDENCE, ENGINE_ACTOR_ID, LoopProgressSummary, LoopReplayConfirmationError,
+    RERUN_LINK_KIND, RUNTIME_DRILL_SECRET_NAME, RerunPlan, RerunRejection, RerunSeed,
     WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER, WORKFLOW_STATUS_PAUSED_MANUAL,
-    WORKFLOW_STATUS_PAUSED_UPSTREAM,
+    WORKFLOW_STATUS_PAUSED_UPSTREAM, apply_healing_patch, apply_input_defaults,
+    auto_healing_node_eligible, clone_runtime_failure_workflow, collect_relatives,
+    consumes_human_decision, dead_letter_signature, deps_doomed, deps_satisfied,
+    deterministic_healing_patch, draft_step_scope, effective_reaper_threshold_secs,
+    extract_subworkflow_child_run_id, idempotency_matches, is_open_node_status,
+    is_terminal_run_status, loop_config_digest, new_uuid_v7, node_failure_handled,
+    project_healing_patch, run_event_actor_id, sandbox_seed_plan, start_actor, start_request_hash,
+    validate_input_value, workflow_documents_equal, workflow_rollout_bucket, workflows_exact_equal,
 };
-use janusly_core::signature::{normalize_json, SignatureContext};
+use janusly_core::signature::{SignatureContext, normalize_json};
 use janusly_core::tokenhmac::{ResumeTokenBinding, SigningKeyRing, TokenHmacError};
-use janusly_core::workflow::{parse_workflow, DomainIssue, InputSchema, Node, Workflow};
+use janusly_core::workflow::{DomainIssue, InputSchema, Node, Workflow, parse_workflow};
 use janusly_core::workflow_validate::validate_workflow_stored;
 use janusly_db::authoring as db_auth;
-use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::run_lifecycle::{
     self as db_rl, DeadLetterTxRow, NewRunEventRow, NewRunNodeRow, NewRunRow, RunNodeRow,
     RunParentLinkRow, SeededRunNodeRow, ToolApprovalRow, WorkflowRolloutRow,
 };
 use janusly_db::workflow_meta as db_meta;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::ai_runtime::{gate_budget, resolve_ai_config};
 use crate::auth::AuthContext;
 use crate::ratelimit::RateLimitOptions;
 use crate::routes::workflow_health::evaluate_workflow_readiness;
-use crate::AppState;
 
 const STATE_JSON_MAX_BYTES: usize = 256 * 1024;
 const EVENT_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
@@ -179,8 +178,8 @@ pub async fn resolve_workflow_version_binding(
         }
     };
 
-    let matches = workflow_documents_equal(workflow, &dag_bytes)
-        .map_err(|_| BindingError::Internal)?;
+    let matches =
+        workflow_documents_equal(workflow, &dag_bytes).map_err(|_| BindingError::Internal)?;
     if !matches {
         return if !requested_version_id.is_empty() {
             Err(BindingError::Mismatch)
@@ -236,10 +235,9 @@ pub async fn resolve_workflow_rollout_assignment(
     } else {
         rollout.baseline_version_id.clone()
     };
-    let Some(ver_row) =
-        db_rl::get_workflow_version_by_id(pool, org_id, workflow_id, &version_id)
-            .await
-            .map_err(|_| "failed to load rollout workflow version")?
+    let Some(ver_row) = db_rl::get_workflow_version_by_id(pool, org_id, workflow_id, &version_id)
+        .await
+        .map_err(|_| "failed to load rollout workflow version")?
     else {
         return Err("rollout workflow version not found");
     };
@@ -400,12 +398,7 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
     }
     let input_json = Value::Object(envelope);
 
-    let mut roots: HashSet<&str> = input
-        .workflow
-        .nodes
-        .iter()
-        .map(|n| n.id.as_str())
-        .collect();
+    let mut roots: HashSet<&str> = input.workflow.nodes.iter().map(|n| n.id.as_str()).collect();
     for edge in &input.workflow.edges {
         roots.remove(edge.to.as_str());
     }
@@ -519,8 +512,7 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
             input.org_id,
             input.idempotency_key,
             &run_id,
-            (!input.idempotency_request_hash.is_empty())
-                .then_some(input.idempotency_request_hash),
+            (!input.idempotency_request_hash.is_empty()).then_some(input.idempotency_request_hash),
             (!input.idempotency_actor.is_empty()).then_some(input.idempotency_actor),
         )
         .await
@@ -746,14 +738,10 @@ pub async fn admit_and_start_run(
 
     let prod = is_production(&|k| std::env::var(k).unwrap_or_default());
     if prod {
-        let readiness = evaluate_workflow_readiness(
-            pool,
-            state.master_keys.as_ref(),
-            &req.org_id,
-            &wf,
-        )
-        .await
-        .map_err(|_| StartFailure::Internal)?;
+        let readiness =
+            evaluate_workflow_readiness(pool, state.master_keys.as_ref(), &req.org_id, &wf)
+                .await
+                .map_err(|_| StartFailure::Internal)?;
         if readiness.status == "fail" {
             return Err(StartFailure::Rejection {
                 code: CODE_NOT_PRODUCTION_READY,
@@ -789,13 +777,8 @@ pub async fn admit_and_start_run(
             bound: true,
         }
     } else {
-        match resolve_workflow_version_binding(
-            pool,
-            &req.org_id,
-            &wf,
-            &req.requested_version_id,
-        )
-        .await
+        match resolve_workflow_version_binding(pool, &req.org_id, &wf, &req.requested_version_id)
+            .await
         {
             Ok(b) => b,
             Err(BindingError::Mismatch) => {
@@ -985,7 +968,8 @@ pub async fn cancel_run_with_result(
                 continue;
             };
             for child in children {
-                if visited.contains(&child.id) || visited.len() >= SUBWORKFLOW_CANCEL_CASCADE_MAX_NODES
+                if visited.contains(&child.id)
+                    || visited.len() >= SUBWORKFLOW_CANCEL_CASCADE_MAX_NODES
                 {
                     continue;
                 }
@@ -1117,7 +1101,8 @@ pub async fn cancel_waiting_approval(
                 continue;
             };
             for child in children {
-                if visited.contains(&child.id) || visited.len() >= SUBWORKFLOW_CANCEL_CASCADE_MAX_NODES
+                if visited.contains(&child.id)
+                    || visited.len() >= SUBWORKFLOW_CANCEL_CASCADE_MAX_NODES
                 {
                     continue;
                 }
@@ -1157,9 +1142,7 @@ pub async fn decide_tool_approval(
     params_digest: &str,
     status: &str,
 ) -> Result<(ToolApprovalRow, bool), ToolApprovalError> {
-    if actor.is_empty()
-        || (status != TOOL_APPROVAL_APPROVED && status != TOOL_APPROVAL_DENIED)
-    {
+    if actor.is_empty() || (status != TOOL_APPROVAL_APPROVED && status != TOOL_APPROVAL_DENIED) {
         return Err(ToolApprovalError::Conflict);
     }
     let Some(initial) = db_rl::get_tool_approval_for_org(pool, org_id, approval_id)
@@ -1169,7 +1152,10 @@ pub async fn decide_tool_approval(
         return Err(ToolApprovalError::NotFound);
     };
 
-    let mut tx = pool.begin().await.map_err(|_| ToolApprovalError::Internal)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| ToolApprovalError::Internal)?;
     db_rl::acquire_run_completion_lock_tx(&mut tx, &initial.run_id)
         .await
         .map_err(|_| ToolApprovalError::Internal)?;
@@ -1264,7 +1250,10 @@ pub enum ResumeWorkflowError {
 }
 
 fn is_person_mode(mode: Mode) -> bool {
-    matches!(mode, Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession)
+    matches!(
+        mode,
+        Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession
+    )
 }
 
 pub async fn resume_workflow(
@@ -1272,7 +1261,10 @@ pub async fn resume_workflow(
     ctx: &AuthContext,
     workflow_id: &str,
 ) -> Result<(BackfillOutcome, String), ResumeWorkflowError> {
-    let mut tx = pool.begin().await.map_err(|_| ResumeWorkflowError::Internal)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| ResumeWorkflowError::Internal)?;
     let Some(status) = db_rl::lock_workflow_pause_state_tx(&mut tx, &ctx.org_id, workflow_id)
         .await
         .map_err(|_| ResumeWorkflowError::Internal)?
@@ -1437,10 +1429,11 @@ async fn backfill_buffered_trigger_events(
                     break;
                 }
 
-                let event_payload: Value = serde_json::from_str::<Value>(event.payload_json.0.get())
-                    .ok()
-                    .and_then(|v| v.get("event").cloned())
-                    .unwrap_or(Value::Null);
+                let event_payload: Value =
+                    serde_json::from_str::<Value>(event.payload_json.0.get())
+                        .ok()
+                        .and_then(|v| v.get("event").cloned())
+                        .unwrap_or(Value::Null);
                 let run_input = json!({
                     "triggeredBy": "webhook_received",
                     "triggerEventId": event.id,
@@ -1529,13 +1522,9 @@ async fn backfill_buffered_trigger_events(
             }
         } else {
             let all_ids: Vec<String> = claimed.iter().map(|e| e.id.clone()).collect();
-            let _ = db_rl::release_buffered_trigger_event_claims(
-                pool,
-                org_id,
-                &claim_token,
-                &all_ids,
-            )
-            .await;
+            let _ =
+                db_rl::release_buffered_trigger_event_claims(pool, org_id, &claim_token, &all_ids)
+                    .await;
             outcome.failed = claimed.len();
         }
     }
@@ -1596,8 +1585,8 @@ pub async fn resume_run_as(
         .map_err(|_| ResumeRunError::Internal)?
         .ok_or(ResumeRunError::Internal)?;
 
-    let (wf, run_input) =
-        run_snapshot_from_input_json(run.input_json.0.get()).map_err(|_| ResumeRunError::SnapshotInvalid)?;
+    let (wf, run_input) = run_snapshot_from_input_json(run.input_json.0.get())
+        .map_err(|_| ResumeRunError::SnapshotInvalid)?;
     let target = wf
         .nodes
         .iter()
@@ -2050,18 +2039,33 @@ pub(crate) async fn flip_run_terminal_tx(
             .await
             .map_err(|_| "demote queued nodes")?;
     }
-    if let Ok(Some(header)) = db_rl::get_run_header_tx(tx, run_id).await
-        && header.replay_mode.as_deref() == Some("validation")
-        && let Ok(Some(exec)) = db_rl::get_run_execution_tx(tx, run_id).await
-        && let Ok(env) = serde_json::from_str::<Value>(exec.input_json.0.get())
-        && let Some(pb_id) = env
-            .get("recoveryPlaybookId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-    {
-        db_rl::record_playbook_validation_tx(tx, &exec.org_id, pb_id, run_id, status == "succeeded")
+    if let Ok(Some(header)) = db_rl::get_run_header_tx(tx, run_id).await {
+        if header.replay_mode.as_deref() == Some("validation")
+            && let Ok(Some(exec)) = db_rl::get_run_execution_tx(tx, run_id).await
+            && let Ok(env) = serde_json::from_str::<Value>(exec.input_json.0.get())
+            && let Some(pb_id) = env
+                .get("recoveryPlaybookId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            db_rl::record_playbook_validation_tx(
+                tx,
+                &exec.org_id,
+                pb_id,
+                run_id,
+                status == "succeeded",
+            )
             .await
             .map_err(|_| "record playbook validation")?;
+        }
+        if matches!(status, "succeeded" | "failed")
+            && header.replay_mode.as_deref().unwrap_or("").is_empty()
+        {
+            let _ = janusly_db::background_loops::enqueue_run_summary_memory_job_if_enabled_tx(
+                tx, org_id, run_id,
+            )
+            .await;
+        }
     }
     let terminal_event_id = new_uuid_v7();
     let terminal_at = cause_at + ChronoDuration::milliseconds(1);
@@ -2096,8 +2100,7 @@ pub async fn deliver_parent_notifications(pool: &PgPool, run_id: &str) {
         if row.parent_notification_after.is_none() || !is_terminal_run_status(&row.status) {
             return;
         }
-        let (settled, parent_run_id) =
-            notify_parent_on_terminal(pool, &current, &row.status).await;
+        let (settled, parent_run_id) = notify_parent_on_terminal(pool, &current, &row.status).await;
         if !settled {
             return;
         }
@@ -2119,9 +2122,10 @@ async fn notify_parent_on_terminal(
     };
     let executable = child.parent_link_kind.as_deref() == Some("subworkflow")
         || (child.parent_link_kind.is_none() && child.replay_mode.is_none());
-    let (Some(parent_run_id), Some(parent_node_id)) =
-        (child.parent_run_id.as_deref(), child.parent_node_id.as_deref())
-    else {
+    let (Some(parent_run_id), Some(parent_node_id)) = (
+        child.parent_run_id.as_deref(),
+        child.parent_node_id.as_deref(),
+    ) else {
         return (true, None);
     };
     if !executable {
@@ -2548,9 +2552,14 @@ pub async fn redrive_dead_letter_with_options(
         .await
         .map_err(|_| RedriveError::Internal)?;
 
-    if db_rl::run_node_superseded_by_rerun_tx(&mut tx, org_id, &dead_letter.run_id, &dead_letter.node_id)
-        .await
-        .map_err(|_| RedriveError::Internal)?
+    if db_rl::run_node_superseded_by_rerun_tx(
+        &mut tx,
+        org_id,
+        &dead_letter.run_id,
+        &dead_letter.node_id,
+    )
+    .await
+    .map_err(|_| RedriveError::Internal)?
     {
         return Err(RedriveError::Conflict(Some(ERR_REDRIVE_RERUN_EXISTS)));
     }
@@ -2563,7 +2572,9 @@ pub async fn redrive_dead_letter_with_options(
 
     let effective_wf: Option<Value> = if let Some(ref fix) = opts.fix_workflow_json {
         Some(fix.clone())
-    } else if let Ok(Some(run)) = db_rl::get_run_for_org_tx(&mut tx, org_id, &dead_letter.run_id).await {
+    } else if let Ok(Some(run)) =
+        db_rl::get_run_for_org_tx(&mut tx, org_id, &dead_letter.run_id).await
+    {
         serde_json::from_str::<Value>(run.input_json.0.get())
             .ok()
             .and_then(|v| v.get("workflow").cloned())
@@ -2610,9 +2621,15 @@ pub async fn redrive_dead_letter_with_options(
     } else {
         "redrive"
     };
-    db_rl::record_run_actor_tx(&mut tx, &dead_letter.run_id, &dead_letter.node_id, role, actor)
-        .await
-        .map_err(|_| RedriveError::Internal)?;
+    db_rl::record_run_actor_tx(
+        &mut tx,
+        &dead_letter.run_id,
+        &dead_letter.node_id,
+        role,
+        actor,
+    )
+    .await
+    .map_err(|_| RedriveError::Internal)?;
     db_rl::retire_tool_approvals_tx(&mut tx, &dead_letter.run_id, &dead_letter.node_id)
         .await
         .map_err(|_| RedriveError::Internal)?;
@@ -2735,8 +2752,15 @@ pub async fn redrive_run_node_with_options(
         .ok()
         .and_then(|v| v.get("workflow").cloned())
         .filter(|v| !v.is_null());
-    check_loop_replay_confirmation_tx(&mut tx, org_id, run_id, node_id, effective_wf.as_ref(), &opts)
-        .await?;
+    check_loop_replay_confirmation_tx(
+        &mut tx,
+        org_id,
+        run_id,
+        node_id,
+        effective_wf.as_ref(),
+        &opts,
+    )
+    .await?;
 
     let attempt = db_rl::redrive_failed_run_node_tx(
         &mut tx,
@@ -2790,7 +2814,8 @@ pub async fn verify_playbook_replay_claim(
     playbook_id: &str,
     validation_run_id: &str,
 ) -> bool {
-    let Ok(Some(playbook)) = db_rl::get_recovery_playbook_for_replay(pool, org_id, playbook_id).await
+    let Ok(Some(playbook)) =
+        db_rl::get_recovery_playbook_for_replay(pool, org_id, playbook_id).await
     else {
         return false;
     };
@@ -2939,8 +2964,8 @@ pub async fn replay_dead_letter_as_validation_with_playbook(
 
         let (status, attempts, state_json) = if can_copy {
             let o = orig.expect("checked above");
-            let st = serde_json::from_str::<Value>(o.state_json.0.get())
-                .unwrap_or_else(|_| json!({}));
+            let st =
+                serde_json::from_str::<Value>(o.state_json.0.get()).unwrap_or_else(|_| json!({}));
             (o.status.clone(), o.attempts.unwrap_or(0), st)
         } else if starts_queued {
             ("queued".to_owned(), 1, json!({}))
@@ -3322,7 +3347,9 @@ pub async fn check_loop_replay(
         .ok_or(RedriveError::NotFound)?;
     let effective_wf: Option<Value> = if let Some(ref fix) = opts.fix_workflow_json {
         Some(fix.clone())
-    } else if let Ok(Some(run)) = db_rl::get_run_for_org_tx(&mut tx, org_id, &dead_letter.run_id).await {
+    } else if let Ok(Some(run)) =
+        db_rl::get_run_for_org_tx(&mut tx, org_id, &dead_letter.run_id).await
+    {
         serde_json::from_str::<Value>(run.input_json.0.get())
             .ok()
             .and_then(|v| v.get("workflow").cloned())
@@ -3505,15 +3532,18 @@ pub async fn scan_org_for_healing(state: &AppState, pool: &PgPool, org_id: &str)
 
     let mut by_sig: HashMap<String, Vec<db_rl::HealingCandidateRow>> = HashMap::new();
     for row in rows {
-        let sig = normalize_json(Some(row.error_json.0.get()), SignatureContext::default()).signature;
+        let sig =
+            normalize_json(Some(row.error_json.0.get()), SignatureContext::default()).signature;
         by_sig.entry(sig).or_default().push(row);
     }
 
-    let mut max_attempts = load_org_number(pool, org_id, "autoHealing.maxAttemptsPerSignature").await as i64;
+    let mut max_attempts =
+        load_org_number(pool, org_id, "autoHealing.maxAttemptsPerSignature").await as i64;
     if !(1..=10).contains(&max_attempts) {
         max_attempts = 3;
     }
-    let mut loop_window_days = load_org_number(pool, org_id, "autoHealing.loopWindowDays").await as i64;
+    let mut loop_window_days =
+        load_org_number(pool, org_id, "autoHealing.loopWindowDays").await as i64;
     if !(1..=90).contains(&loop_window_days) {
         loop_window_days = 14;
     }
@@ -3524,7 +3554,9 @@ pub async fn scan_org_for_healing(state: &AppState, pool: &PgPool, org_id: &str)
         if cluster.len() < 2 {
             continue;
         }
-        let Ok(attempts) = db_rl::count_auto_healing_attempts(pool, org_id, &cluster_sig, loop_since).await else {
+        let Ok(attempts) =
+            db_rl::count_auto_healing_attempts(pool, org_id, &cluster_sig, loop_since).await
+        else {
             continue;
         };
         if attempts >= max_attempts {
@@ -3582,12 +3614,7 @@ pub async fn scan_org_for_healing(state: &AppState, pool: &PgPool, org_id: &str)
         });
         let patch_val = Value::Object(patch.clone());
         let settled = db_rl::settle_auto_healing_proposal(
-            pool,
-            &run_id,
-            &patch_val,
-            label,
-            confidence,
-            &metadata,
+            pool, &run_id, &patch_val, label, confidence, &metadata,
         )
         .await
         .unwrap_or(0);
@@ -3908,10 +3935,7 @@ pub async fn run_runtime_failure_drill(
         org_id: org_id.to_owned(),
         node_id: None,
         event_type: "run.started.sandbox".to_owned(),
-        payload: safe_persist_value(
-            &json!({ "workflowVersionId": run_id, "source": source }),
-            0,
-        ),
+        payload: safe_persist_value(&json!({ "workflowVersionId": run_id, "source": source }), 0),
         created_at: now,
         actor: run_event_actor_id(created_by).to_owned(),
     }];
@@ -4065,15 +4089,10 @@ pub async fn run_stalled_node_drill(
     tx.commit().await.map_err(|_| "commit stall drill")?;
 
     let reaper_started = std::time::Instant::now();
-    let candidates = db_rl::find_scoped_stalled_running_nodes(
-        pool,
-        org_id,
-        &run_id,
-        threshold_secs as f64,
-        1,
-    )
-    .await
-    .map_err(|_| "scan stalled node")?;
+    let candidates =
+        db_rl::find_scoped_stalled_running_nodes(pool, org_id, &run_id, threshold_secs as f64, 1)
+            .await
+            .map_err(|_| "scan stalled node")?;
     let scanned = candidates.len();
     let mut reaped = 0usize;
     let minutes = (threshold_secs + 30) / 60;

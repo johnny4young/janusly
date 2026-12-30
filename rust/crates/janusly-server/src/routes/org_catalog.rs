@@ -1,19 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use janusly_core::orgcatalog::{
-    decode_sanitized_attributes, sanitize_attributes, validate_description, validate_entry_name,
-    validate_external_key, validate_lookup_path, validate_relation, validate_slug, validate_source,
-    validate_type_name, CatalogError, DEFAULT_LIST_LIMIT, MAX_COALESCE_KEYS, MAX_LINKS_PER_ENTRY,
-    MAX_LIST_LIMIT, MAX_LOOKUP_HOPS, MAX_REPORTED_OWNERS, MAX_SYNC_ENTRIES,
+    CatalogError, DEFAULT_LIST_LIMIT, MAX_COALESCE_KEYS, MAX_LINKS_PER_ENTRY, MAX_LIST_LIMIT,
+    MAX_LOOKUP_HOPS, MAX_REPORTED_OWNERS, MAX_SYNC_ENTRIES, decode_sanitized_attributes,
+    sanitize_attributes, validate_description, validate_entry_name, validate_external_key,
+    validate_lookup_path, validate_relation, validate_slug, validate_source, validate_type_name,
 };
 use janusly_core::rbac::Role;
 use janusly_core::wire::format_rfc3339_nano;
-use janusly_db::credentials::{insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row_tx};
 use janusly_db::org_catalog::{
     self as db_cat, CatalogEntryWithTypeRow, CatalogTypeRow, UpsertCatalogEntryParams,
 };
@@ -23,7 +23,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_versioned, OpResult};
+use crate::response::{OpResult, write_versioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -179,12 +179,7 @@ struct UpsertCatalogTypeRequest {
     description: Option<String>,
 }
 
-async fn upsert_type_core(
-    state: &AppState,
-    ctx: &AuthContext,
-    slug: &str,
-    body: Body,
-) -> OpResult {
+async fn upsert_type_core(state: &AppState, ctx: &AuthContext, slug: &str, body: Body) -> OpResult {
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return OpResult::internal_error();
     };
@@ -305,12 +300,7 @@ async fn upsert_type_core(
     }))
 }
 
-async fn list_entries_core(
-    state: &AppState,
-    ctx: &AuthContext,
-    slug: &str,
-    uri: &Uri,
-) -> OpResult {
+async fn list_entries_core(state: &AppState, ctx: &AuthContext, slug: &str, uri: &Uri) -> OpResult {
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return OpResult::internal_error();
     };
@@ -387,11 +377,11 @@ async fn list_entries_core(
         };
 
     let entry_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-    let link_rows = match db_cat::list_catalog_links_from_entries(pool, &ctx.org_id, &entry_ids).await
-    {
-        Ok(l) => l,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let link_rows =
+        match db_cat::list_catalog_links_from_entries(pool, &ctx.org_id, &entry_ids).await {
+            Ok(l) => l,
+            Err(_) => return OpResult::internal_error(),
+        };
     let mut links_by_entry: HashMap<String, Vec<Value>> = HashMap::new();
     for link in link_rows {
         links_by_entry
@@ -738,8 +728,7 @@ fn prepare_sync_batch(
             let relation = link.relation.unwrap_or_default();
             let target_type = link.target_type.unwrap_or_default();
             let target_key = link.target_key.unwrap_or_default();
-            validate_relation(&relation)
-                .map_err(|e| format!("entries[{i}].links[{j}]: {e}"))?;
+            validate_relation(&relation).map_err(|e| format!("entries[{i}].links[{j}]: {e}"))?;
             validate_slug(&target_type)
                 .map_err(|e| format!("entries[{i}].links[{j}]: targetType: {e}"))?;
             validate_external_key(&target_key)
@@ -1046,9 +1035,11 @@ pub(crate) async fn lookup_coalesce(
         )));
     }
     if candidates.len() > MAX_COALESCE_KEYS {
-        return Err(LookupError::Validation(CatalogError::InvalidInput(format!(
-            "invalid catalog input: at most {MAX_COALESCE_KEYS} candidate keys are allowed"
-        ))));
+        return Err(LookupError::Validation(CatalogError::InvalidInput(
+            format!(
+                "invalid catalog input: at most {MAX_COALESCE_KEYS} candidate keys are allowed"
+            ),
+        )));
     }
 
     let mut first_result: Option<LookupOutput> = None;

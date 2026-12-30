@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use janusly_core::hookwire::{
@@ -8,18 +8,18 @@ use janusly_core::hookwire::{
 };
 use janusly_core::rbac::Role;
 use janusly_core::wire::{format_rfc3339_nano_local, raw_or_null};
-use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::mcp::{
     self as db_mcp, McpToolDescriptorRow, NewMcpConnection, UpdateMcpToolFlagsParams,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
 use crate::mcp_client::{allow_private_mcp_urls, load_mcp_org_string, run_discovery};
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::authenticate_and_gate;
 use crate::{AppState, RequestId};
 
@@ -43,12 +43,12 @@ pub async fn create_connection(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(create_connection_core(&state, &ctx, body).await)
 }
 
@@ -60,12 +60,12 @@ pub async fn rediscover_connection(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(rediscover_connection_core(&state, &ctx, &alias).await)
 }
 
@@ -76,12 +76,12 @@ pub async fn list_connections(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_READ_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_READ_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(list_connections_core(&state, &ctx).await)
 }
 
@@ -93,12 +93,12 @@ pub async fn list_tools(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_READ_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_READ_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(list_tools_core(&state, &ctx, &alias).await)
 }
 
@@ -111,12 +111,12 @@ pub async fn set_connection_enabled(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(set_connection_enabled_core(&state, &ctx, &alias, body).await)
 }
 
@@ -128,12 +128,12 @@ pub async fn delete_connection(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(delete_connection_core(&state, &ctx, &alias).await)
 }
 
@@ -146,12 +146,12 @@ pub async fn set_tool_flags(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, MCP_WRITE_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(set_tool_flags_core(&state, &ctx, &alias, &tool_name, body).await)
 }
 
@@ -166,7 +166,10 @@ async fn list_connections_core(state: &AppState, ctx: &AuthContext) -> OpResult 
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     let counts: HashMap<String, db_mcp::McpToolCountRow> =
         match db_mcp::count_mcp_tool_descriptors_by_connection(pool, &ids).await {
-            Ok(c) => c.into_iter().map(|r| (r.connection_id.clone(), r)).collect(),
+            Ok(c) => c
+                .into_iter()
+                .map(|r| (r.connection_id.clone(), r))
+                .collect(),
             Err(_) => return OpResult::internal_error(),
         };
 
@@ -313,11 +316,12 @@ async fn set_connection_enabled_core(
         }
     };
 
-    let Some(id) = (match db_mcp::set_mcp_connection_enabled(pool, &ctx.org_id, alias, enabled).await
-    {
-        Ok(id) => id,
-        Err(_) => return OpResult::internal_error(),
-    }) else {
+    let Some(id) =
+        (match db_mcp::set_mcp_connection_enabled(pool, &ctx.org_id, alias, enabled).await {
+            Ok(id) => id,
+            Err(_) => return OpResult::internal_error(),
+        })
+    else {
         return connection_not_found();
     };
 
@@ -474,12 +478,11 @@ async fn set_tool_flags_core(
     }
 
     // Snapshot definition digest before locking so concurrent rediscovery conflicts cleanly.
-    let Some(pre_conn) =
-        (match db_mcp::get_mcp_connection_by_alias(pool, &ctx.org_id, alias).await {
-            Ok(c) => c,
-            Err(_) => return OpResult::internal_error(),
-        })
-    else {
+    let Some(pre_conn) = (match db_mcp::get_mcp_connection_by_alias(pool, &ctx.org_id, alias).await
+    {
+        Ok(c) => c,
+        Err(_) => return OpResult::internal_error(),
+    }) else {
         return connection_not_found();
     };
     let Some(started) = (match db_mcp::get_mcp_tool_descriptor(pool, &pre_conn.id, tool_name).await
@@ -502,12 +505,11 @@ async fn set_tool_flags_core(
     else {
         return connection_not_found();
     };
-    let Some(before) =
-        (match db_mcp::get_mcp_tool_descriptor_tx(&mut tx, &conn.id, tool_name).await {
-            Ok(t) => t,
-            Err(_) => return OpResult::internal_error(),
-        })
-    else {
+    let Some(before) = (match db_mcp::get_mcp_tool_descriptor_tx(&mut tx, &conn.id, tool_name).await
+    {
+        Ok(t) => t,
+        Err(_) => return OpResult::internal_error(),
+    }) else {
         return tool_not_found();
     };
 
@@ -809,8 +811,7 @@ async fn create_connection_core(state: &AppState, ctx: &AuthContext, body: Body)
                 None,
             );
         }
-        let allowlist =
-            load_mcp_org_string(pool, &ctx.org_id, "mcp.clientCommandAllowlist").await;
+        let allowlist = load_mcp_org_string(pool, &ctx.org_id, "mcp.clientCommandAllowlist").await;
         let allowed = mcp_allowed_commands_set(&allowlist);
         if !allowed.get(&parsed.command).copied().unwrap_or(false) {
             return OpResult::error(
@@ -954,11 +955,7 @@ async fn create_connection_core(state: &AppState, ctx: &AuthContext, body: Body)
     )
 }
 
-async fn rediscover_connection_core(
-    state: &AppState,
-    ctx: &AuthContext,
-    alias: &str,
-) -> OpResult {
+async fn rediscover_connection_core(state: &AppState, ctx: &AuthContext, alias: &str) -> OpResult {
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return OpResult::internal_error();
     };

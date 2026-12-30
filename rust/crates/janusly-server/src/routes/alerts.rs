@@ -1,10 +1,10 @@
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Utc};
 use janusly_core::rbac::Role;
 use janusly_core::wire::{format_rfc3339_nano_local, raw_or_null};
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::org_extras::{
     self as db_extra, AlertDispatchRow, AlertPolicyRow, NewAlertPolicy, UpdateAlertPolicy,
 };
@@ -14,7 +14,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -206,19 +206,17 @@ pub async fn recent_alert_dispatches(
         .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
         .map(|dt| dt.with_timezone(&Utc));
 
-    let rows = match db_extra::list_recent_alert_dispatches(
-        resolver.pool(),
-        &ctx.org_id,
-        cursor,
-        limit,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return write_unversioned(OpResult::internal_error()),
-    };
+    let rows =
+        match db_extra::list_recent_alert_dispatches(resolver.pool(), &ctx.org_id, cursor, limit)
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return write_unversioned(OpResult::internal_error()),
+        };
     let dispatches: Vec<Value> = rows.into_iter().map(alert_dispatch_view).collect();
-    write_unversioned(OpResult::ok(&serde_json::json!({ "dispatches": dispatches })))
+    write_unversioned(OpResult::ok(
+        &serde_json::json!({ "dispatches": dispatches }),
+    ))
 }
 
 async fn create_alert_policy_core(state: &AppState, ctx: &AuthContext, body: Body) -> OpResult {
@@ -547,7 +545,9 @@ fn alert_policy_supported(trigger: &str, channels_raw: &str) -> bool {
     let Ok(channels) = serde_json::from_str::<Vec<Map<String, Value>>>(channels_raw) else {
         return false;
     };
-    channels.iter().any(|ch| alert_channel_problem(ch).is_none())
+    channels
+        .iter()
+        .any(|ch| alert_channel_problem(ch).is_none())
 }
 
 fn validate_alert_policy_body(body: &AlertPolicyBody) -> Vec<Value> {

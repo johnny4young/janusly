@@ -1,59 +1,59 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::Extension;
+use axum::body::{Body, to_bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
-use axum::Extension;
 use chrono::{Duration as ChronoDuration, Utc};
 use janusly_core::ai::{
-    ai_safe_data_json, ai_safe_operator_text, ai_safe_response_text, apply_calibration,
-    apply_patch_suggestion, build_review_fallback, canonical_improvement_workflow,
-    compose_patch_memory_content, compose_patch_prompt, compose_recovery_memory_content,
-    confidence_percent_field, estimate_provider_calls, explain_workflow_intent,
-    fallback_explain_workflow, feedback_decision_id, get_model_price, is_feedback_approach_label,
-    is_feedback_suggestion_mode, is_scorer_kind, max_examples_for_plan,
-    normalize_experiment_model_ref, normalized_patch_approach_label, one_line,
-    parse_experiment_prompt_ref, parse_json_value_bounded, patch_fallback_rationale,
-    recent_error_row, requires_structural_patch, safe_failure_signature, sanitize_ai_review,
+    AI_EXPLAIN_MAX_OUTPUT_UNITS, AI_IMPROVEMENT_MAX_OUTPUT_UNITS, AI_IMPROVEMENT_OUTPUT_MAX_BYTES,
+    AI_RESPONSE_RAW_MAX_BYTES, AI_REVIEW_MAX_OUTPUT_UNITS, AI_REVIEW_OUTPUT_MAX_BYTES,
+    AiEvidenceRow, CalibrationCurve, CallContext, EXPERIMENT_MAX_ARM_OUTPUT_UNITS,
+    EXPERIMENT_MAX_PROVIDER_CALLS, ExperimentArm, ExperimentExample, FEEDBACK_APPROACH_LABELS,
+    FEEDBACK_TEXT_MAX_CODE_UNITS, GenerateTextInput, MAX_AI_IMPROVEMENT_SUGGESTIONS,
+    MAX_AI_PATCH_SUGGESTIONS, MIN_CALIBRATION_SAMPLES, PATCH_MAX_OUTPUT_UNITS,
+    PATCH_OUTPUT_MAX_BYTES, PATCH_SYSTEM_PROMPT, STRUCTURAL_PATCH_SYSTEM_PROMPT, ai_safe_data_json,
+    ai_safe_operator_text, ai_safe_response_text, apply_calibration, apply_patch_suggestion,
+    build_review_fallback, canonical_improvement_workflow, compose_patch_memory_content,
+    compose_patch_prompt, compose_recovery_memory_content, confidence_percent_field,
+    estimate_provider_calls, explain_workflow_intent, fallback_explain_workflow,
+    feedback_decision_id, get_model_price, is_feedback_approach_label, is_feedback_suggestion_mode,
+    is_scorer_kind, max_examples_for_plan, normalize_experiment_model_ref,
+    normalized_patch_approach_label, one_line, parse_experiment_prompt_ref,
+    parse_json_value_bounded, patch_fallback_rationale, recent_error_row,
+    requires_structural_patch, safe_failure_signature, sanitize_ai_review,
     sanitize_considered_alternatives, scrub_evidence_rows, signature_rule_row,
     unit_confidence_field, validate_generated_workflow_blocking, with_locale,
-    workflow_contains_unsafe_provider_secret, AiEvidenceRow, CalibrationCurve, CallContext,
-    ExperimentArm, ExperimentExample, GenerateTextInput, AI_EXPLAIN_MAX_OUTPUT_UNITS,
-    AI_IMPROVEMENT_MAX_OUTPUT_UNITS, AI_IMPROVEMENT_OUTPUT_MAX_BYTES, AI_RESPONSE_RAW_MAX_BYTES,
-    AI_REVIEW_MAX_OUTPUT_UNITS, AI_REVIEW_OUTPUT_MAX_BYTES, EXPERIMENT_MAX_ARM_OUTPUT_UNITS,
-    EXPERIMENT_MAX_PROVIDER_CALLS, FEEDBACK_APPROACH_LABELS, FEEDBACK_TEXT_MAX_CODE_UNITS,
-    MAX_AI_IMPROVEMENT_SUGGESTIONS, MAX_AI_PATCH_SUGGESTIONS, MIN_CALIBRATION_SAMPLES,
-    PATCH_MAX_OUTPUT_UNITS, PATCH_OUTPUT_MAX_BYTES, PATCH_SYSTEM_PROMPT,
-    STRUCTURAL_PATCH_SYSTEM_PROMPT,
+    workflow_contains_unsafe_provider_secret,
 };
 use janusly_core::evidence::scrub_evidence_text;
 use janusly_core::orgconfig::scrub_secret_shapes;
 use janusly_core::rbac::Role;
 use janusly_core::recovery_ops::{compute_suggestion_safety, js_utf16_len};
-use janusly_core::signature::{normalize_json, SignatureContext};
-use janusly_core::workflow::{parse_workflow, ReadinessOptions, Workflow};
+use janusly_core::signature::{SignatureContext, normalize_json};
+use janusly_core::workflow::{ReadinessOptions, Workflow, parse_workflow};
 use janusly_db::ai_ops::{self as db_ai, NewExperiment, RecordFeedbackParams};
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::evals as db_evals;
 use janusly_db::prompts::{self as db_prompts, ConfidenceCalibrationRow};
 use janusly_db::recovery_ops as db_rec_ops;
 use janusly_db::reports as db_reports;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::ai_runtime::{
-    gate_budget, load_org_config_map, memory_commit, memory_enabled, memory_recall,
-    resolve_ai_config, resolve_ai_config_for_evaluation, resolve_prompt_template, run_experiment,
-    AiSettings, MemoryCommitInput, MemoryRecallInput, RecallEntry,
+    AiSettings, MemoryCommitInput, MemoryRecallInput, RecallEntry, gate_budget,
+    load_org_config_map, memory_commit, memory_enabled, memory_recall, resolve_ai_config,
+    resolve_ai_config_for_evaluation, resolve_prompt_template, run_experiment,
 };
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::evals::experiment_view;
 use crate::routes::reports::resolve_run_explain;
-use crate::routes::{authenticate_and_gate, RouteGate};
+use crate::routes::{RouteGate, authenticate_and_gate};
 use crate::{AppState, RequestId};
 
 const MAX_JSON_BODY_BYTES: usize = 1 << 20;
@@ -244,15 +244,8 @@ pub async fn get_run_semantic_search_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        RUNS_READ_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -268,15 +261,8 @@ pub async fn get_run_semantic_search_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        RUNS_READ_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -314,10 +300,7 @@ fn parse_feedback_body(raw: &[u8]) -> Option<ParsedFeedbackBody> {
     if !is_feedback_suggestion_mode(&suggestion_mode) {
         return None;
     }
-    let approach_label = obj
-        .get("approachLabel")
-        .and_then(Value::as_str)?
-        .to_owned();
+    let approach_label = obj.get("approachLabel").and_then(Value::as_str)?.to_owned();
     if !is_feedback_approach_label(&approach_label) {
         return None;
     }
@@ -451,26 +434,21 @@ pub async fn post_recovery_feedback(
         ));
     };
 
-    let dlq = match db_rec_ops::get_dead_letter_full(pool, &ctx.org_id, &parsed.dead_letter_id)
-        .await
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => {
-            return write_unversioned(OpResult::error(
-                StatusCode::NOT_FOUND,
-                "dlq_not_found",
-                "DLQ entry not found",
-                None,
-            ));
-        }
-        Err(_) => return write_unversioned(OpResult::internal_error()),
-    };
+    let dlq =
+        match db_rec_ops::get_dead_letter_full(pool, &ctx.org_id, &parsed.dead_letter_id).await {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                return write_unversioned(OpResult::error(
+                    StatusCode::NOT_FOUND,
+                    "dlq_not_found",
+                    "DLQ entry not found",
+                    None,
+                ));
+            }
+            Err(_) => return write_unversioned(OpResult::internal_error()),
+        };
 
-    let workflow_raw = dlq
-        .workflow_json
-        .as_ref()
-        .map(|j| j.0.get())
-        .unwrap_or("");
+    let workflow_raw = dlq.workflow_json.as_ref().map(|j| j.0.get()).unwrap_or("");
     let workflow_id = serde_json::from_str::<Value>(workflow_raw)
         .ok()
         .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned))
@@ -656,15 +634,8 @@ pub async fn post_ai_explain_workflow(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AI_VIEWER_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AI_VIEWER_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -689,7 +660,9 @@ pub async fn post_ai_explain_workflow(
         return write_unversioned(OpResult::internal_error());
     };
     let (client, settings) = resolve_ai_config(pool, &ctx.org_id).await;
-    if settings.prompt_max_chars > 0 && req.prompt.chars().count() > settings.prompt_max_chars as usize {
+    if settings.prompt_max_chars > 0
+        && req.prompt.chars().count() > settings.prompt_max_chars as usize
+    {
         let mut params = Map::new();
         params.insert("maxChars".to_owned(), json!(settings.prompt_max_chars));
         return write_unversioned(OpResult::error(
@@ -730,9 +703,15 @@ pub async fn post_ai_explain_workflow(
     if !client.configured() {
         return write_unversioned(fallback("AI provider not configured").await);
     }
-    if let Some(rej) =
-        ai_surface_egress_gate(&state, pool, &ctx.org_id, &ctx.user_id, "ai.workflow.explained", &settings)
-            .await
+    if let Some(rej) = ai_surface_egress_gate(
+        &state,
+        pool,
+        &ctx.org_id,
+        &ctx.user_id,
+        "ai.workflow.explained",
+        &settings,
+    )
+    .await
     {
         return write_unversioned(rej);
     }
@@ -827,15 +806,8 @@ pub async fn post_ai_explain_run(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AI_VIEWER_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AI_VIEWER_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -868,7 +840,9 @@ pub async fn post_ai_explain_run(
         return write_unversioned(OpResult::internal_error());
     };
     let (client, settings) = resolve_ai_config(pool, &ctx.org_id).await;
-    if settings.prompt_max_chars > 0 && req.question.chars().count() > settings.prompt_max_chars as usize {
+    if settings.prompt_max_chars > 0
+        && req.question.chars().count() > settings.prompt_max_chars as usize
+    {
         let mut params = Map::new();
         params.insert("maxChars".to_owned(), json!(settings.prompt_max_chars));
         return write_unversioned(OpResult::error(
@@ -889,7 +863,8 @@ pub async fn post_ai_explain_run(
     };
 
     let mut evidence: Vec<AiEvidenceRow> = Vec::new();
-    if let Ok(nodes) = db_reports::list_run_nodes_by_run_for_org(pool, &req.run_id, &ctx.org_id).await
+    if let Ok(nodes) =
+        db_reports::list_run_nodes_by_run_for_org(pool, &req.run_id, &ctx.org_id).await
     {
         for node in nodes {
             if node.status != "failed" {
@@ -952,9 +927,15 @@ pub async fn post_ai_explain_run(
             "evidence": evidence,
         })));
     }
-    if let Some(rej) =
-        ai_surface_egress_gate(&state, pool, &ctx.org_id, &ctx.user_id, "ai.run.explained", &settings)
-            .await
+    if let Some(rej) = ai_surface_egress_gate(
+        &state,
+        pool,
+        &ctx.org_id,
+        &ctx.user_id,
+        "ai.run.explained",
+        &settings,
+    )
+    .await
     {
         return write_unversioned(rej);
     }
@@ -1060,15 +1041,8 @@ pub async fn post_ai_review_workflow(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AI_VIEWER_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AI_VIEWER_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -1138,9 +1112,15 @@ pub async fn post_ai_review_workflow(
             "review": fallback_review,
         })));
     }
-    if let Some(rej) =
-        ai_surface_egress_gate(&state, pool, &ctx.org_id, &ctx.user_id, "ai.workflow.reviewed", &settings)
-            .await
+    if let Some(rej) = ai_surface_egress_gate(
+        &state,
+        pool,
+        &ctx.org_id,
+        &ctx.user_id,
+        "ai.workflow.reviewed",
+        &settings,
+    )
+    .await
     {
         return write_unversioned(rej);
     }
@@ -1280,15 +1260,8 @@ pub async fn post_ai_suggest_improvement(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AI_EDITOR_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AI_EDITOR_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -1313,7 +1286,9 @@ pub async fn post_ai_suggest_improvement(
         return write_unversioned(OpResult::internal_error());
     };
     let (client, settings) = resolve_ai_config(pool, &ctx.org_id).await;
-    if settings.prompt_max_chars > 0 && req.focus.chars().count() > settings.prompt_max_chars as usize {
+    if settings.prompt_max_chars > 0
+        && req.focus.chars().count() > settings.prompt_max_chars as usize
+    {
         let mut params = Map::new();
         params.insert("maxChars".to_owned(), json!(settings.prompt_max_chars));
         return write_unversioned(OpResult::error(
@@ -1569,19 +1544,13 @@ pub async fn post_experiments_run(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        EVALS_WRITE_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, EVALS_WRITE_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Ok(bytes) = to_bytes(body, MAX_JSON_BODY_BYTES).await else {
         return write_unversioned(OpResult::error(
             StatusCode::BAD_REQUEST,
@@ -1895,7 +1864,10 @@ fn active_calibration_curve(row: &ConfidenceCalibrationRow) -> Option<Calibratio
     Some(CalibrationCurve { slope, intercept })
 }
 
-async fn patch_calibration_curves(pool: &PgPool, org_id: &str) -> HashMap<String, CalibrationCurve> {
+async fn patch_calibration_curves(
+    pool: &PgPool,
+    org_id: &str,
+) -> HashMap<String, CalibrationCurve> {
     let map = load_org_config_map(pool, org_id).await;
     let enabled = map
         .get("ai.confidenceCalibrationEnabled")
@@ -2067,9 +2039,15 @@ async fn patch_workflow_core(
         PATCH_SYSTEM_PROMPT
     };
     let prompt = compose_patch_prompt(&dlq.node_id, error_raw, &workflow_doc);
-    if let Some(rej) =
-        ai_surface_egress_gate(state, pool, org_id, user_id, "ai.workflow.patch_suggested", &settings)
-            .await
+    if let Some(rej) = ai_surface_egress_gate(
+        state,
+        pool,
+        org_id,
+        user_id,
+        "ai.workflow.patch_suggested",
+        &settings,
+    )
+    .await
     {
         return rej;
     }
@@ -2227,15 +2205,8 @@ pub async fn post_ai_patch_workflow_unversioned(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AI_EDITOR_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AI_EDITOR_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -2251,15 +2222,8 @@ pub async fn post_ai_patch_workflow_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AI_EDITOR_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AI_EDITOR_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,

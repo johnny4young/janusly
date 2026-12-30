@@ -1,22 +1,22 @@
 use std::collections::{HashMap, HashSet};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use janusly_core::orgconfig::scrub_secret_shapes;
 use janusly_core::rbac::Role;
 use janusly_core::recovery_ops::{
+    RerunEffect, TECHNICAL_FAILURE_STALLED, TECHNICAL_FAILURE_TERMINAL,
+    TechnicalRecoveryAutonomyAssessment, TechnicalRecoveryAutonomyInput,
     classify_technical_recovery_repair, closure_effects, compute_suggestion_safety,
     evaluate_technical_recovery_autonomy, js_utf16_len, parse_technical_recovery_workflow,
-    truncate_chars, workflow_change_count, workflows_equal, RerunEffect,
-    TechnicalRecoveryAutonomyAssessment, TechnicalRecoveryAutonomyInput,
-    TECHNICAL_FAILURE_STALLED, TECHNICAL_FAILURE_TERMINAL,
+    truncate_chars, workflow_change_count, workflows_equal,
 };
-use janusly_core::signature::{normalize_json, SignatureContext};
+use janusly_core::signature::{SignatureContext, normalize_json};
 use janusly_core::wire::format_millis_utc;
-use janusly_core::workflow::{node_may_have_effect, parse_workflow, Node, Workflow};
+use janusly_core::workflow::{Node, Workflow, node_may_have_effect, parse_workflow};
 use janusly_core::workflow_validate::is_executable_node_type;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::recovery_extra as db_extra;
 use janusly_db::recovery_ops::{
     self as db_rops, AutoHealingRunRow, DeadLetterFullRow, NewReplayCampaignItem,
@@ -25,12 +25,12 @@ use janusly_db::recovery_ops::{
 use janusly_db::runs as db_runs;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::recovery_extra::{load_campaign_detail, playbook_view};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
@@ -741,14 +741,11 @@ pub async fn create_playbook(
         ));
     }
 
-    let feedback = db_rops::find_latest_accepted_recovery_feedback(
-        pool,
-        &ctx.org_id,
-        &parsed.dead_letter_id,
-    )
-    .await
-    .ok()
-    .flatten();
+    let feedback =
+        db_rops::find_latest_accepted_recovery_feedback(pool, &ctx.org_id, &parsed.dead_letter_id)
+            .await
+            .ok()
+            .flatten();
     let Some(feedback) = feedback else {
         return write_unversioned(OpResult::error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -757,9 +754,7 @@ pub async fn create_playbook(
             None,
         ));
     };
-    if feedback.workflow_id != workflow_id
-        || feedback.created_at.is_none_or(|t| t < replayed_at)
-    {
+    if feedback.workflow_id != workflow_id || feedback.created_at.is_none_or(|t| t < replayed_at) {
         return write_unversioned(OpResult::error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "recovery_playbook_acceptance_required",
@@ -797,7 +792,10 @@ pub async fn create_playbook(
         },
     })
     .to_string();
-    let title = truncate_chars(&scrub_secret_shapes(&parsed.title), PLAYBOOK_TITLE_MAX_CODE_UNITS);
+    let title = truncate_chars(
+        &scrub_secret_shapes(&parsed.title),
+        PLAYBOOK_TITLE_MAX_CODE_UNITS,
+    );
     let instructions = truncate_chars(
         &scrub_secret_shapes(&parsed.instructions_markdown),
         PLAYBOOK_INSTRUCTIONS_MAX_CODE_UNITS,
@@ -1062,7 +1060,10 @@ pub async fn use_playbook_v1(
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_versioned(&request_id.0, OpResult::internal_error());
     };
-    write_versioned(&request_id.0, use_playbook_core(pool, &ctx, &id, body).await)
+    write_versioned(
+        &request_id.0,
+        use_playbook_core(pool, &ctx, &id, body).await,
+    )
 }
 
 #[derive(Deserialize)]
@@ -1269,8 +1270,10 @@ async fn assess_auto_healing_rows(
         }
     }
     let facts = db_rops::list_auto_healing_autonomy_facts(pool, org_id, &ids).await?;
-    let by_id: HashMap<&str, &db_rops::AutoHealingAutonomyFactRow> =
-        facts.iter().map(|f| (f.auto_healing_id.as_str(), f)).collect();
+    let by_id: HashMap<&str, &db_rops::AutoHealingAutonomyFactRow> = facts
+        .iter()
+        .map(|f| (f.auto_healing_id.as_str(), f))
+        .collect();
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1287,9 +1290,7 @@ async fn assess_auto_healing_rows(
             .and_then(|o| o.workflow.recovery.as_ref())
             .and_then(|r| r.contract.as_ref());
         let repair_class = match (&original, &candidate, fact) {
-            (Some(o), Some(c), Some(f)) => {
-                classify_technical_recovery_repair(o, c, &f.node_id)
-            }
+            (Some(o), Some(c), Some(f)) => classify_technical_recovery_repair(o, c, &f.node_id),
             _ => "",
         };
         let is_stalled = fact.is_some_and(|f| {
@@ -1303,7 +1304,9 @@ async fn assess_auto_healing_rows(
         } else {
             TECHNICAL_FAILURE_TERMINAL
         };
-        let prior_verified = fact.map(|f| f.prior_verified_recoveries.max(0)).unwrap_or(0);
+        let prior_verified = fact
+            .map(|f| f.prior_verified_recoveries.max(0))
+            .unwrap_or(0);
         let evidence = row.validation_evidence_level.as_deref().unwrap_or("");
         let rollback_ready = original.is_some() && candidate.is_some();
 
@@ -1434,7 +1437,8 @@ pub async fn get_auto_healing(
             None,
         ));
     };
-    let Ok(assessments) = assess_auto_healing_rows(pool, &ctx.org_id, std::slice::from_ref(&row)).await
+    let Ok(assessments) =
+        assess_auto_healing_rows(pool, &ctx.org_id, std::slice::from_ref(&row)).await
     else {
         return write_unversioned(OpResult::internal_error());
     };

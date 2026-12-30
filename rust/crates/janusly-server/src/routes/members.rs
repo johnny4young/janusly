@@ -1,10 +1,10 @@
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use janusly_core::rbac::Role;
 use janusly_core::wire::format_millis_utc;
 use janusly_db::auth as db_auth;
-use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::org_admin as db_org;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -70,7 +70,12 @@ struct InvitationView {
 
 /// Length-prefixed lock key shared verbatim with Go's `invitationLifecycleLockKey`.
 pub fn invitation_lifecycle_lock_key(org_id: &str, email: &str) -> String {
-    format!("{}:{}:{}", org_id.len(), org_id, email.trim().to_ascii_lowercase())
+    format!(
+        "{}:{}:{}",
+        org_id.len(),
+        org_id,
+        email.trim().to_ascii_lowercase()
+    )
 }
 
 pub async fn list_members(
@@ -422,12 +427,12 @@ async fn revoke_invitation_core(state: &AppState, ctx: &AuthContext, id: &str) -
         Ok(tx) => tx,
         Err(_) => return OpResult::internal_error(),
     };
-    let Some(target) = (match db_org::get_org_invitation_lock_target_tx(&mut tx, id, &ctx.org_id)
-        .await
-    {
-        Ok(t) => t,
-        Err(_) => return OpResult::internal_error(),
-    }) else {
+    let Some(target) =
+        (match db_org::get_org_invitation_lock_target_tx(&mut tx, id, &ctx.org_id).await {
+            Ok(t) => t,
+            Err(_) => return OpResult::internal_error(),
+        })
+    else {
         return OpResult::error(
             StatusCode::NOT_FOUND,
             "members_invitation_not_found",

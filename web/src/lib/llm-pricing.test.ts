@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -114,5 +116,50 @@ describe("llm-pricing", () => {
     expect(formatEstimateLabel(0.001)).toBe("<$0.01");
     expect(formatEstimateLabel(0.042)).toBe("~$0.04");
     expect(formatEstimateLabel(1.234)).toBe("~$1.23");
+  });
+
+  it("matches rust/crates/janusly-core/src/ai.rs MODEL_PRICES without drift", () => {
+    const aiSource = readFileSync(
+      resolve(__dirname, "../../../rust/crates/janusly-core/src/ai.rs"),
+      "utf8",
+    );
+    const blockMatch = aiSource.match(
+      /static MODEL_PRICES:[\s\S]*?HashMap::from\(\[([\s\S]*?)\]\)\s*\}\);/,
+    );
+    expect(blockMatch).not.toBeNull();
+    const block = blockMatch![1];
+
+    const baseRe = /anthropic_model_price\(\s*"([^"]+)",\s*([0-9._]+),\s*([0-9._]+),?\s*\)/g;
+    const rustPrices: Record<
+      string,
+      {
+        inputUsdPer1M: number;
+        outputUsdPer1M: number;
+        longContext?: { thresholdTokens: number; inputUsdPer1M: number; outputUsdPer1M: number };
+      }
+    > = {};
+    for (const m of block.matchAll(baseRe)) {
+      rustPrices[m[1]] = {
+        inputUsdPer1M: Number(m[2].replaceAll("_", "")),
+        outputUsdPer1M: Number(m[3].replaceAll("_", "")),
+      };
+    }
+
+    const longRe =
+      /with_long_context\(\s*anthropic_model_price\([^)]+\),\s*"([^"]+)",\s*([0-9_]+),\s*([0-9._]+),\s*([0-9._]+),?\s*\)/g;
+    for (const m of block.matchAll(longRe)) {
+      const entry = rustPrices[m[1]];
+      expect(entry, `missing base entry for ${m[1]}`).toBeDefined();
+      entry.longContext = {
+        thresholdTokens: Number(m[2].replaceAll("_", "")),
+        inputUsdPer1M: Number(m[3].replaceAll("_", "")),
+        outputUsdPer1M: Number(m[4].replaceAll("_", "")),
+      };
+    }
+
+    expect(Object.keys(rustPrices).sort()).toEqual(Object.keys(MODEL_PRICES).sort());
+    for (const [model, price] of Object.entries(rustPrices)) {
+      expect(MODEL_PRICES[model], `price mismatch for ${model}`).toEqual(price);
+    }
   });
 });

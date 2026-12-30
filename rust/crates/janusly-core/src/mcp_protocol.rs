@@ -3,23 +3,23 @@ use std::sync::LazyLock;
 
 use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::agentclient::TOKEN_PREFIX;
 use crate::agentsession::OBSERVED_PLACEHOLDER_PREFIX;
-use crate::authoring::{bind_workflow_json, Binding, BindingReport, BriefCompilation, IntentBrief};
+use crate::authoring::{Binding, BindingReport, BriefCompilation, IntentBrief, bind_workflow_json};
 use crate::hookwire::{PublishCheck, PublishFixture};
 use crate::orgconfig::scrub_secret_shapes;
 use crate::runstart::draft_pin_allowed;
 use crate::tools::AuthoringCatalog;
 use crate::workflow::{
-    check_workflow_readiness, node_may_have_effect, DomainIssue, Node, ReadinessIssue,
-    ReadinessOptions, ReadinessResult, Workflow, CODE_INVALID_CONTRACT,
+    CODE_INVALID_CONTRACT, DomainIssue, Node, ReadinessIssue, ReadinessOptions, ReadinessResult,
+    Workflow, check_workflow_readiness, node_may_have_effect,
 };
 use crate::workflow_validate::{
-    evaluate_semantic_outcome_fixtures, validate_workflow, validate_workflow_draft,
-    CODE_NODE_TYPE_NOT_EXECUTABLE,
+    CODE_NODE_TYPE_NOT_EXECUTABLE, evaluate_semantic_outcome_fixtures, validate_workflow,
+    validate_workflow_draft,
 };
 
 pub const MAX_MCP_REQUEST_BYTES: usize = 256_000;
@@ -183,7 +183,10 @@ pub fn mcp_http_allowed_hosts_from_env() -> HashSet<String> {
         if let Ok(parsed) = Url::parse(trimmed)
             && let Some(host) = parsed.host_str()
         {
-            allowed.insert(host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase());
+            allowed.insert(
+                host.trim_matches(|c| c == '[' || c == ']')
+                    .to_ascii_lowercase(),
+            );
         }
     }
     if let Ok(raw) = std::env::var("JANUSLY_MCP_ALLOWED_HOSTS") {
@@ -360,9 +363,9 @@ pub fn call_subject(arguments: Option<&Map<String, Value>>) -> Option<BTreeMap<S
 fn is_subject_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
-        && value.chars().all(|r| {
-            r.is_ascii_alphanumeric() || matches!(r, '-' | '_' | '.' | ':')
-        })
+        && value
+            .chars()
+            .all(|r| r.is_ascii_alphanumeric() || matches!(r, '-' | '_' | '.' | ':'))
 }
 
 #[derive(Debug, Clone)]
@@ -433,7 +436,9 @@ const PURE_TOOLS: &[&str] = &[
 ];
 
 fn mentions_sensitive(value: &Value) -> bool {
-    let raw = serde_json::to_string(value).unwrap_or_default().to_ascii_lowercase();
+    let raw = serde_json::to_string(value)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     raw.contains("secret") || raw.contains("env.")
 }
 
@@ -448,10 +453,15 @@ fn pure_step(node: &Node) -> bool {
         return false;
     }
     if node.node_type == "tool" {
-        let name = node.config.get("tool").and_then(Value::as_str).unwrap_or("");
+        let name = node
+            .config
+            .get("tool")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         return PURE_TOOLS.contains(&name);
     }
-    LOGIC_TYPES.contains(&node.node_type.as_str()) || PERSON_TYPES.contains(&node.node_type.as_str())
+    LOGIC_TYPES.contains(&node.node_type.as_str())
+        || PERSON_TYPES.contains(&node.node_type.as_str())
 }
 
 pub fn effect_nodes(wf: &Workflow) -> Vec<String> {
@@ -487,9 +497,7 @@ pub fn catalog_read_checks(wf: &Workflow) -> Vec<PublishCheck> {
         )
     };
     for (index, edge) in wf.edges.iter().enumerate() {
-        if !edge.condition.is_empty()
-            && mentions_catalog(&Value::String(edge.condition.clone()))
-        {
+        if !edge.condition.is_empty() && mentions_catalog(&Value::String(edge.condition.clone())) {
             checks.push(refuse(format!("/edges/{index}/condition")));
         }
     }
@@ -1011,7 +1019,10 @@ pub fn readiness_issue_views(issues: &[ReadinessIssue]) -> Vec<Value> {
     views
 }
 
-pub fn assurance_projection(wf: &Workflow, readiness_opts: &ReadinessOptions) -> Map<String, Value> {
+pub fn assurance_projection(
+    wf: &Workflow,
+    readiness_opts: &ReadinessOptions,
+) -> Map<String, Value> {
     let validation = validate_workflow(wf);
     let readiness = check_workflow_readiness(wf, readiness_opts);
     let mut input_fields: Vec<String> = wf
@@ -1125,9 +1136,7 @@ pub fn issue_suggestion(code: &str) -> &'static str {
         "unsupported_node_type" => "Use a type from catalog.describe section=nodes.",
         "http_missing_url" => "Set config.url.",
         "tool_missing_name" => "Set config.tool to a name from catalog.describe section=tools.",
-        "tool_invalid_input" => {
-            "Match the tool's inputFields in catalog.describe section=tools."
-        }
+        "tool_invalid_input" => "Match the tool's inputFields in catalog.describe section=tools.",
         "transform_missing_mapping" => "Set config.mapping to an object of output fields.",
         "condition_missing_expression" => "Set config.expression.",
         "edge_invalid_from" => "Point edge.from at an existing step id.",
@@ -1441,7 +1450,14 @@ fn qualification_output() -> Value {
             "createdAt": { "type": "string" },
             "next": { "type": "string" },
         }),
-        &["qualificationId", "draftId", "digest", "status", "checks", "fixtureRuns"],
+        &[
+            "qualificationId",
+            "draftId",
+            "digest",
+            "status",
+            "checks",
+            "fixtureRuns",
+        ],
     )
 }
 
@@ -1476,383 +1492,734 @@ pub fn mcp_tool_catalog() -> &'static [Value] {
 
         vec![
             tool_def(
-                "workflows.save", "Save workflow",
+                "workflows.save",
+                "Save workflow",
                 "Validate a workflow document and save it as a new immutable version.",
-                false, false,
-                obj_schema(json!({"workflow":{"type":"object","description":"the full workflow document to save as a new immutable version"}}), &["workflow"]),
-                obj_schema(json!({"workflowId":{"type":"string"},"versionId":{"type":"string"},"version":{"type":"integer"}}), &["workflowId","versionId","version"]),
+                false,
+                false,
+                obj_schema(
+                    json!({"workflow":{"type":"object","description":"the full workflow document to save as a new immutable version"}}),
+                    &["workflow"],
+                ),
+                obj_schema(
+                    json!({"workflowId":{"type":"string"},"versionId":{"type":"string"},"version":{"type":"integer"}}),
+                    &["workflowId", "versionId", "version"],
+                ),
             ),
             tool_def(
-                "runs.start", "Start run",
+                "runs.start",
+                "Start run",
                 "Start a run from a saved workflowId or a workflow document; returns the run id. Pass idempotencyKey to make retries safe.",
-                false, false,
-                obj_schema(json!({
-                    "workflowId": {"type":"string","description":"saved workflow to run at its latest version; pass this or workflow"},
-                    "workflow": {"type":"object","description":"the workflow document to execute; pass this or workflowId"},
-                    "workflowVersionId": {"type":"string","description":"optional immutable version id: with workflow it must match the document; with workflowId it must be the latest version"},
-                    "input": {"type":"object","description":"optional run input payload"},
-                    "idempotencyKey": {"type":"string","description":"retrying with the same key returns the first run instead of starting another"},
-                }), &[]),
-                obj_schema(json!({"runId":{"type":"string"},"replayed":{"type":"boolean"}}), &["runId"]),
+                false,
+                false,
+                obj_schema(
+                    json!({
+                        "workflowId": {"type":"string","description":"saved workflow to run at its latest version; pass this or workflow"},
+                        "workflow": {"type":"object","description":"the workflow document to execute; pass this or workflowId"},
+                        "workflowVersionId": {"type":"string","description":"optional immutable version id: with workflow it must match the document; with workflowId it must be the latest version"},
+                        "input": {"type":"object","description":"optional run input payload"},
+                        "idempotencyKey": {"type":"string","description":"retrying with the same key returns the first run instead of starting another"},
+                    }),
+                    &[],
+                ),
+                obj_schema(
+                    json!({"runId":{"type":"string"},"replayed":{"type":"boolean"}}),
+                    &["runId"],
+                ),
             ),
             tool_def(
-                "runs.status", "Run status",
+                "runs.status",
+                "Run status",
                 "Read a bounded run status projection: final status plus per-node status and attempts.",
-                true, false, run_id_input.clone(),
-                obj_schema(json!({"runId":{"type":"string"},"status":{"type":"string"},"nodes":{"type":"object"},"outputAvailable":{"type":"boolean"}}), &["runId","status","nodes","outputAvailable"]),
+                true,
+                false,
+                run_id_input.clone(),
+                obj_schema(
+                    json!({"runId":{"type":"string"},"status":{"type":"string"},"nodes":{"type":"object"},"outputAvailable":{"type":"boolean"}}),
+                    &["runId", "status", "nodes", "outputAvailable"],
+                ),
             ),
             tool_def(
-                "runs.inspect", "Inspect run",
+                "runs.inspect",
+                "Inspect run",
                 "Read a bounded run projection with node status, redacted error summaries, and recent event types; never returns the workflow DAG or raw payloads.",
-                true, false, run_id_input,
-                obj_schema(json!({"runId":{"type":"string"},"status":{"type":"string"},"inputAvailable":{"type":"boolean"},"outputAvailable":{"type":"boolean"},"nodes":{"type":"array"},"recentEvents":{"type":"array"}}), &["runId","status","inputAvailable","outputAvailable","nodes","recentEvents"]),
+                true,
+                false,
+                run_id_input,
+                obj_schema(
+                    json!({"runId":{"type":"string"},"status":{"type":"string"},"inputAvailable":{"type":"boolean"},"outputAvailable":{"type":"boolean"},"nodes":{"type":"array"},"recentEvents":{"type":"array"}}),
+                    &[
+                        "runId",
+                        "status",
+                        "inputAvailable",
+                        "outputAvailable",
+                        "nodes",
+                        "recentEvents",
+                    ],
+                ),
             ),
             tool_def(
-                "runs.list", "List runs",
+                "runs.list",
+                "List runs",
                 "List the organization's runs newest first, keyset-paginated; optional workflowId and status filters.",
-                true, false,
-                obj_schema(json!({
-                    "limit": {"type":"integer","description":"maximum rows to return (default 20, max 100)"},
-                    "cursor": {"type":"string","description":"keyset cursor from a previous page's nextCursor"},
-                    "workflowId": {"type":"string","description":"only runs of this workflow"},
-                    "status": {"type":"string","description":"only runs with this status (running, succeeded, failed, cancelled)"},
-                }), &[]),
+                true,
+                false,
+                obj_schema(
+                    json!({
+                        "limit": {"type":"integer","description":"maximum rows to return (default 20, max 100)"},
+                        "cursor": {"type":"string","description":"keyset cursor from a previous page's nextCursor"},
+                        "workflowId": {"type":"string","description":"only runs of this workflow"},
+                        "status": {"type":"string","description":"only runs with this status (running, succeeded, failed, cancelled)"},
+                    }),
+                    &[],
+                ),
                 page_output("runs"),
             ),
             tool_def(
-                "workflows.list", "List workflows",
+                "workflows.list",
+                "List workflows",
                 "List the organization's active workflows newest first, keyset-paginated.",
-                true, false, page_input.clone(), page_output("workflows"),
+                true,
+                false,
+                page_input.clone(),
+                page_output("workflows"),
             ),
             tool_def(
-                "workflows.assure", "Assure workflow",
+                "workflows.assure",
+                "Assure workflow",
                 "Inspect the latest workflow version's Intent, Recovery, Qualification, validation, and readiness evidence without exposing its DAG or credentials.",
-                true, false,
-                obj_schema(json!({"workflowId":{"type":"string","description":"the active workflow whose latest immutable version should be inspected"}}), &["workflowId"]),
-                obj_schema(json!({
-                    "workflowId":{"type":"string"},"name":{"type":"string"},"versionId":{"type":"string"},
-                    "version":{"type":"integer"},"status":{"type":"string"},"validation":{"type":"object"},
-                    "readiness":{"type":"object"},"intent":{"type":"object"},"recovery":{"type":"object"},
-                    "qualification":{"type":"object"},
-                }), &["workflowId","name","versionId","version","status","validation"]),
+                true,
+                false,
+                obj_schema(
+                    json!({"workflowId":{"type":"string","description":"the active workflow whose latest immutable version should be inspected"}}),
+                    &["workflowId"],
+                ),
+                obj_schema(
+                    json!({
+                        "workflowId":{"type":"string"},"name":{"type":"string"},"versionId":{"type":"string"},
+                        "version":{"type":"integer"},"status":{"type":"string"},"validation":{"type":"object"},
+                        "readiness":{"type":"object"},"intent":{"type":"object"},"recovery":{"type":"object"},
+                        "qualification":{"type":"object"},
+                    }),
+                    &[
+                        "workflowId",
+                        "name",
+                        "versionId",
+                        "version",
+                        "status",
+                        "validation",
+                    ],
+                ),
             ),
             tool_def(
-                "dlq.list", "List dead letters",
+                "dlq.list",
+                "List dead letters",
                 "List bounded dead-letter summaries for the organization newest first, keyset-paginated.",
-                true, false, page_input, page_output("deadLetters"),
+                true,
+                false,
+                page_input,
+                page_output("deadLetters"),
             ),
             tool_def(
-                "dlq.redrive", "Redrive dead letter",
+                "dlq.redrive",
+                "Redrive dead letter",
                 "Claim one dead letter and revive its run: the failed node requeues and workers take over.",
-                false, true,
-                obj_schema(json!({"deadLetterId":{"type":"string","description":"the dead letter whose run should be revived"}}), &["deadLetterId"]),
-                obj_schema(json!({"redriven":{"type":"boolean"},"deadLetterId":{"type":"string"},"runId":{"type":"string"},"runVersion":{"type":"integer"},"latestVersion":{"type":"integer"},"staleVersion":{"type":"boolean"},"hint":{"type":"string"}}), &["redriven","deadLetterId"]),
+                false,
+                true,
+                obj_schema(
+                    json!({"deadLetterId":{"type":"string","description":"the dead letter whose run should be revived"}}),
+                    &["deadLetterId"],
+                ),
+                obj_schema(
+                    json!({"redriven":{"type":"boolean"},"deadLetterId":{"type":"string"},"runId":{"type":"string"},"runVersion":{"type":"integer"},"latestVersion":{"type":"integer"},"staleVersion":{"type":"boolean"},"hint":{"type":"string"}}),
+                    &["redriven", "deadLetterId"],
+                ),
             ),
             tool_def(
-                "agent.info", "Agent client",
+                "agent.info",
+                "Agent client",
                 "Describe the calling agent client: its capabilities, the tools they reach, its effective permissions, scope, expiry and rate limit.",
-                true, false, empty_input.clone(),
-                obj_schema(json!({
-                    "kind":{"type":"string"},"organizationId":{"type":"string"},"capabilities":{"type":"array"},
-                    "tools":{"type":"array"},"permissions":{"type":"array"},"scope":{"type":"object"},
-                    "clientId":{"type":"string"},"name":{"type":"string"},"missingPermissions":{"type":"array"},
-                    "expiresAt":{"type":"string"},"rateLimitPerMinute":{"type":"integer"},
-                }), &["kind","organizationId","capabilities","tools","permissions","scope"]),
+                true,
+                false,
+                empty_input.clone(),
+                obj_schema(
+                    json!({
+                        "kind":{"type":"string"},"organizationId":{"type":"string"},"capabilities":{"type":"array"},
+                        "tools":{"type":"array"},"permissions":{"type":"array"},"scope":{"type":"object"},
+                        "clientId":{"type":"string"},"name":{"type":"string"},"missingPermissions":{"type":"array"},
+                        "expiresAt":{"type":"string"},"rateLimitPerMinute":{"type":"integer"},
+                    }),
+                    &[
+                        "kind",
+                        "organizationId",
+                        "capabilities",
+                        "tools",
+                        "permissions",
+                        "scope",
+                    ],
+                ),
             ),
             tool_def(
-                "drafts.save", "Save draft",
+                "drafts.save",
+                "Save draft",
                 "Store a draft of a new or existing workflow with its behaviour fixtures. A draft never runs in production; workflows.qualify then workflows.publish.",
-                false, false,
-                obj_schema(json!({
-                    "workflowId": {"type":"string","description":"an existing workflow to change; omit to propose a new workflow, whose id the server assigns"},
-                    "workflow": {"type":"object","description":"the full workflow document"},
-                    "fixtures": {"type":"array","description":"behaviour fixtures, each run with writes suppressed; at most 20"},
-                }), &["workflow"]),
-                obj_schema(json!({
-                    "draftId":{"type":"string"},"workflowId":{"type":"string"},"digest":{"type":"string"},
-                    "unchanged":{"type":"boolean"},"newWorkflow":{"type":"boolean"},"fixtures":{"type":"integer"},
-                    "validation":{"type":"object"},"next":{"type":"string"},
-                }), &["draftId","workflowId","digest","unchanged","newWorkflow","fixtures","validation"]),
+                false,
+                false,
+                obj_schema(
+                    json!({
+                        "workflowId": {"type":"string","description":"an existing workflow to change; omit to propose a new workflow, whose id the server assigns"},
+                        "workflow": {"type":"object","description":"the full workflow document"},
+                        "fixtures": {"type":"array","description":"behaviour fixtures, each run with writes suppressed; at most 20"},
+                    }),
+                    &["workflow"],
+                ),
+                obj_schema(
+                    json!({
+                        "draftId":{"type":"string"},"workflowId":{"type":"string"},"digest":{"type":"string"},
+                        "unchanged":{"type":"boolean"},"newWorkflow":{"type":"boolean"},"fixtures":{"type":"integer"},
+                        "validation":{"type":"object"},"next":{"type":"string"},
+                    }),
+                    &[
+                        "draftId",
+                        "workflowId",
+                        "digest",
+                        "unchanged",
+                        "newWorkflow",
+                        "fixtures",
+                        "validation",
+                    ],
+                ),
             ),
             tool_def(
-                "sessions.to_draft", "Draft from session",
+                "sessions.to_draft",
+                "Draft from session",
                 "Turn an agent session this client reported through hooks into a draft of a new workflow. Only MCP tool calls convert; each agent's goal and the outputs are left as observed_placeholder values that workflows.qualify refuses until replaced. A starting point, not a replay.",
-                false, false,
-                obj_schema(json!({"sessionId":{"type":"string","description":"an observed agent session id reported by this agent client's hooks"}}), &["sessionId"]),
-                obj_schema(json!({
-                    "draftId":{"type":"string"},"workflowId":{"type":"string"},"digest":{"type":"string"},
-                    "document":{"type":"object"},"conversion":{"type":"object"},"agents":{"type":"array"},
-                    "mcpServers":{"type":"array"},"placeholders":{"type":"array"},"next":{"type":"string"},
-                }), &["draftId","workflowId","digest","document","conversion","agents","mcpServers","placeholders"]),
+                false,
+                false,
+                obj_schema(
+                    json!({"sessionId":{"type":"string","description":"an observed agent session id reported by this agent client's hooks"}}),
+                    &["sessionId"],
+                ),
+                obj_schema(
+                    json!({
+                        "draftId":{"type":"string"},"workflowId":{"type":"string"},"digest":{"type":"string"},
+                        "document":{"type":"object"},"conversion":{"type":"object"},"agents":{"type":"array"},
+                        "mcpServers":{"type":"array"},"placeholders":{"type":"array"},"next":{"type":"string"},
+                    }),
+                    &[
+                        "draftId",
+                        "workflowId",
+                        "digest",
+                        "document",
+                        "conversion",
+                        "agents",
+                        "mcpServers",
+                        "placeholders",
+                    ],
+                ),
             ),
             tool_def(
-                "drafts.get", "Get draft",
+                "drafts.get",
+                "Get draft",
                 "Read one draft: its document, fixtures, digest and the version it was drafted from.",
-                true, false,
-                obj_schema(json!({"draftId":{"type":"string","description":"a draft id from drafts.save"}}), &["draftId"]),
-                obj_schema(json!({
-                    "draftId":{"type":"string"},"workflowId":{"type":"string"},"digest":{"type":"string"},
-                    "baseVersionId":{"type":"string"},"createdBy":{"type":"string"},"createdAt":{"type":"string"},
-                    "document":{"type":"object"},"fixtures":{"type":"array"},
-                }), &["draftId","workflowId","digest","document","fixtures"]),
+                true,
+                false,
+                obj_schema(
+                    json!({"draftId":{"type":"string","description":"a draft id from drafts.save"}}),
+                    &["draftId"],
+                ),
+                obj_schema(
+                    json!({
+                        "draftId":{"type":"string"},"workflowId":{"type":"string"},"digest":{"type":"string"},
+                        "baseVersionId":{"type":"string"},"createdBy":{"type":"string"},"createdAt":{"type":"string"},
+                        "document":{"type":"object"},"fixtures":{"type":"array"},
+                    }),
+                    &["draftId", "workflowId", "digest", "document", "fixtures"],
+                ),
             ),
             tool_def(
-                "drafts.list", "List drafts",
+                "drafts.list",
+                "List drafts",
                 "List the organization's drafts newest first, keyset-paginated; optional workflowId filter.",
-                true, false,
-                obj_schema(json!({
-                    "workflowId": {"type":"string","description":"only drafts of this workflow"},
-                    "limit": {"type":"integer","description":"maximum rows to return (default 20, max 100)"},
-                    "cursor": {"type":"string","description":"keyset cursor from a previous page's nextCursor"},
-                }), &[]),
+                true,
+                false,
+                obj_schema(
+                    json!({
+                        "workflowId": {"type":"string","description":"only drafts of this workflow"},
+                        "limit": {"type":"integer","description":"maximum rows to return (default 20, max 100)"},
+                        "cursor": {"type":"string","description":"keyset cursor from a previous page's nextCursor"},
+                    }),
+                    &[],
+                ),
                 page_output("drafts"),
             ),
             tool_def(
-                "workflows.test", "Test draft",
+                "workflows.test",
+                "Test draft",
                 "Run a draft as a validation run: every write is suppressed and stubs replace the steps they name. Returns a run id for runs.status and runs.output.",
-                false, false,
-                obj_schema(json!({
-                    "draftId": {"type":"string","description":"the draft to run with writes suppressed"},
-                    "input": {"type":"object","description":"run input"},
-                    "stubs": {"type":"object","description":"stand-in outputs by step id; approvals, forms and routers cannot take one"},
-                }), &["draftId"]),
-                obj_schema(json!({"runId":{"type":"string"},"writesSuppressed":{"type":"boolean"},"next":{"type":"string"}}), &["runId","writesSuppressed"]),
+                false,
+                false,
+                obj_schema(
+                    json!({
+                        "draftId": {"type":"string","description":"the draft to run with writes suppressed"},
+                        "input": {"type":"object","description":"run input"},
+                        "stubs": {"type":"object","description":"stand-in outputs by step id; approvals, forms and routers cannot take one"},
+                    }),
+                    &["draftId"],
+                ),
+                obj_schema(
+                    json!({"runId":{"type":"string"},"writesSuppressed":{"type":"boolean"},"next":{"type":"string"}}),
+                    &["runId", "writesSuppressed"],
+                ),
             ),
             tool_def(
-                "workflows.qualify", "Qualify draft",
+                "workflows.qualify",
+                "Qualify draft",
                 "Run the publish gate on a draft: structure, readiness, contracts, credentials, secret literals and every behaviour fixture. Returns a qualification to poll with qualifications.get.",
-                false, false,
-                obj_schema(json!({"draftId":{"type":"string","description":"a draft id from drafts.save"}}), &["draftId"]),
+                false,
+                false,
+                obj_schema(
+                    json!({"draftId":{"type":"string","description":"a draft id from drafts.save"}}),
+                    &["draftId"],
+                ),
                 qualification_output(),
             ),
             tool_def(
-                "qualifications.get", "Get qualification",
+                "qualifications.get",
+                "Get qualification",
                 "Read a qualification: running, passed or failed, with every check's code, path and fix.",
-                true, false,
-                obj_schema(json!({"qualificationId":{"type":"string","description":"a qualification id from workflows.qualify"}}), &["qualificationId"]),
+                true,
+                false,
+                obj_schema(
+                    json!({"qualificationId":{"type":"string","description":"a qualification id from workflows.qualify"}}),
+                    &["qualificationId"],
+                ),
                 qualification_output(),
             ),
             tool_def(
-                "workflows.publish", "Publish draft",
+                "workflows.publish",
+                "Publish draft",
                 "Publish a qualified draft. An additive read-only change to a published workflow is published at once; a workflow that writes or was never published, or a change that removes or changes triggers, or removes steps or outputs, waits for a person's approval.",
-                false, false,
-                obj_schema(json!({
-                    "draftId": {"type":"string","description":"the qualified draft"},
-                    "qualificationId": {"type":"string","description":"its passed qualification"},
-                }), &["draftId","qualificationId"]),
-                obj_schema(json!({
-                    "status":{"type":"string"},"workflowId":{"type":"string"},"versionId":{"type":"string"},
-                    "version":{"type":"integer"},"publishRequestId":{"type":"string"},"reasons":{"type":"array"},
-                    "message":{"type":"string"},"changes":{"type":"object"},"expiresAt":{"type":"string"},
-                    "next":{"type":"string"},
-                }), &["status","workflowId"]),
+                false,
+                false,
+                obj_schema(
+                    json!({
+                        "draftId": {"type":"string","description":"the qualified draft"},
+                        "qualificationId": {"type":"string","description":"its passed qualification"},
+                    }),
+                    &["draftId", "qualificationId"],
+                ),
+                obj_schema(
+                    json!({
+                        "status":{"type":"string"},"workflowId":{"type":"string"},"versionId":{"type":"string"},
+                        "version":{"type":"integer"},"publishRequestId":{"type":"string"},"reasons":{"type":"array"},
+                        "message":{"type":"string"},"changes":{"type":"object"},"expiresAt":{"type":"string"},
+                        "next":{"type":"string"},
+                    }),
+                    &["status", "workflowId"],
+                ),
             ),
             tool_def(
-                "publish.status", "Publish status",
+                "publish.status",
+                "Publish status",
                 "Read a publish request: pending, published, rejected, expired or superseded, and the published version.",
-                true, false,
-                obj_schema(json!({"publishRequestId":{"type":"string","description":"a publish request id from workflows.publish"}}), &["publishRequestId"]),
-                obj_schema(json!({
-                    "publishRequestId":{"type":"string"},"workflowId":{"type":"string"},"draftId":{"type":"string"},
-                    "status":{"type":"string"},"reasons":{"type":"array"},"expiresAt":{"type":"string"},
-                    "versionId":{"type":"string"},"decidedAt":{"type":"string"},"reason":{"type":"string"},
-                }), &["publishRequestId","workflowId","draftId","status","reasons","expiresAt"]),
+                true,
+                false,
+                obj_schema(
+                    json!({"publishRequestId":{"type":"string","description":"a publish request id from workflows.publish"}}),
+                    &["publishRequestId"],
+                ),
+                obj_schema(
+                    json!({
+                        "publishRequestId":{"type":"string"},"workflowId":{"type":"string"},"draftId":{"type":"string"},
+                        "status":{"type":"string"},"reasons":{"type":"array"},"expiresAt":{"type":"string"},
+                        "versionId":{"type":"string"},"decidedAt":{"type":"string"},"reason":{"type":"string"},
+                    }),
+                    &[
+                        "publishRequestId",
+                        "workflowId",
+                        "draftId",
+                        "status",
+                        "reasons",
+                        "expiresAt",
+                    ],
+                ),
             ),
             tool_def(
-                "credentials.request", "Request credential",
+                "credentials.request",
+                "Request credential",
                 "Get the link where a person creates a credential the workflow needs. No tool accepts a secret value.",
-                true, false,
-                obj_schema(json!({
-                    "name": {"type":"string","description":"the credential name the workflow references"},
-                    "kind": {"type":"string","description":"optional credential kind, such as http_bearer"},
-                }), &["name"]),
-                obj_schema(json!({"name":{"type":"string"},"kind":{"type":"string"},"setupUrl":{"type":"string"},"message":{"type":"string"}}), &["name","setupUrl","message"]),
+                true,
+                false,
+                obj_schema(
+                    json!({
+                        "name": {"type":"string","description":"the credential name the workflow references"},
+                        "kind": {"type":"string","description":"optional credential kind, such as http_bearer"},
+                    }),
+                    &["name"],
+                ),
+                obj_schema(
+                    json!({"name":{"type":"string"},"kind":{"type":"string"},"setupUrl":{"type":"string"},"message":{"type":"string"}}),
+                    &["name", "setupUrl", "message"],
+                ),
             ),
             tool_def(
-                "operations.brief", "Operator brief",
+                "operations.brief",
+                "Operator brief",
                 "Return Janusly's deterministic top-three tenant priorities. This is the exact read model used by Home; AI cannot rerank it.",
-                true, false, empty_input.clone(),
-                obj_schema(json!({"version":{"type":"string"},"generatedAt":{"type":"string"},"actions":{"type":["array","null"]},"warnings":{"type":["array","null"]}}), &["version","generatedAt","actions","warnings"]),
+                true,
+                false,
+                empty_input.clone(),
+                obj_schema(
+                    json!({"version":{"type":"string"},"generatedAt":{"type":"string"},"actions":{"type":["array","null"]},"warnings":{"type":["array","null"]}}),
+                    &["version", "generatedAt", "actions", "warnings"],
+                ),
             ),
             tool_def(
-                "workflows.propose", "Propose workflow",
+                "workflows.propose",
+                "Propose workflow",
                 "Compile an intent brief and bind a provider-free or caller-supplied workflow draft to exact tenant capabilities. Returns a bounded summary, plus the draft document when includeDocument is true.",
-                true, false,
-                obj_schema(json!({
-                    "prompt": {"type":"string","description":"natural-language business intent; maximum 4000 characters"},
-                    "brief": {"type":"object","description":"optional structured intent brief fields"},
-                    "workflow": {"type":"object","description":"optional caller-authored Janusly workflow draft to bind; omitted uses the deterministic provider-free template"},
-                    "catalogVersion": {"type":"string","description":"optional catalog version previously inspected by the caller"},
-                    "includeDocument": {"type":"boolean","description":"also return the bound draft document so it can be validated and saved; default false"},
-                }), &[]),
-                obj_schema(json!({
-                    "mode":{"type":"string"},"catalogVersion":{"type":"string"},"catalogWarnings":{"type":"array"},
-                    "brief":{"type":"object"},"clarifyingQuestions":{"type":"array"},"bindings":{"type":"object"},
-                    "applicable":{"type":"boolean"},"workflow":{"type":"object"},"assurance":{"type":"object"},
-                    "document":{"type":"object"},
-                }), &["mode","catalogVersion","catalogWarnings","brief","clarifyingQuestions","bindings","applicable","workflow","assurance"]),
+                true,
+                false,
+                obj_schema(
+                    json!({
+                        "prompt": {"type":"string","description":"natural-language business intent; maximum 4000 characters"},
+                        "brief": {"type":"object","description":"optional structured intent brief fields"},
+                        "workflow": {"type":"object","description":"optional caller-authored Janusly workflow draft to bind; omitted uses the deterministic provider-free template"},
+                        "catalogVersion": {"type":"string","description":"optional catalog version previously inspected by the caller"},
+                        "includeDocument": {"type":"boolean","description":"also return the bound draft document so it can be validated and saved; default false"},
+                    }),
+                    &[],
+                ),
+                obj_schema(
+                    json!({
+                        "mode":{"type":"string"},"catalogVersion":{"type":"string"},"catalogWarnings":{"type":"array"},
+                        "brief":{"type":"object"},"clarifyingQuestions":{"type":"array"},"bindings":{"type":"object"},
+                        "applicable":{"type":"boolean"},"workflow":{"type":"object"},"assurance":{"type":"object"},
+                        "document":{"type":"object"},
+                    }),
+                    &[
+                        "mode",
+                        "catalogVersion",
+                        "catalogWarnings",
+                        "brief",
+                        "clarifyingQuestions",
+                        "bindings",
+                        "applicable",
+                        "workflow",
+                        "assurance",
+                    ],
+                ),
             ),
             tool_def(
-                "recovery.cases.inspect", "Inspect recovery case",
+                "recovery.cases.inspect",
+                "Inspect recovery case",
                 "Inspect bounded recovery state, transition and artifact metadata without raw evidence, outputs, workflow DAGs, or approval grants.",
-                true, false,
-                obj_schema(json!({"caseId":{"type":"string","description":"the tenant-scoped recovery case to inspect"}}), &["caseId"]),
-                obj_schema(json!({"case":{"type":"object"},"transitions":{"type":"array"},"artifacts":{"type":"array"},"autonomy":{},"approvalRequiredOutsideMcp":{"type":"boolean"}}), &["case","transitions","artifacts","autonomy","approvalRequiredOutsideMcp"]),
+                true,
+                false,
+                obj_schema(
+                    json!({"caseId":{"type":"string","description":"the tenant-scoped recovery case to inspect"}}),
+                    &["caseId"],
+                ),
+                obj_schema(
+                    json!({"case":{"type":"object"},"transitions":{"type":"array"},"artifacts":{"type":"array"},"autonomy":{},"approvalRequiredOutsideMcp":{"type":"boolean"}}),
+                    &[
+                        "case",
+                        "transitions",
+                        "artifacts",
+                        "autonomy",
+                        "approvalRequiredOutsideMcp",
+                    ],
+                ),
             ),
             tool_def(
-                "recovery.cases.diagnose", "Diagnose recovery case",
+                "recovery.cases.diagnose",
+                "Diagnose recovery case",
                 "Persist a deterministic or bounded AI-enriched diagnosis and one to three engine-owned immutable typed recovery candidates. Provider absence never blocks this operation.",
-                false, false,
-                obj_schema(json!({
-                    "caseId": {"type":"string","description":"the tenant-scoped recovery case"},
-                    "expectedRevision": {"type":"integer","description":"exact current case revision"},
-                    "manualReplacement": {"type":"object","description":"optional typed replacement candidate"},
-                    "acceptLossReason": {"type":"string","description":"optional rationale for the explicit-loss candidate"},
-                }), &["caseId","expectedRevision"]),
-                obj_schema(json!({"case":{"type":"object"},"mode":{"type":"string"},"candidates":{"type":"array"},"approvalCreated":{"type":"boolean"},"diagnosis":{"type":"object"}}), &["case","mode","candidates","approvalCreated"]),
+                false,
+                false,
+                obj_schema(
+                    json!({
+                        "caseId": {"type":"string","description":"the tenant-scoped recovery case"},
+                        "expectedRevision": {"type":"integer","description":"exact current case revision"},
+                        "manualReplacement": {"type":"object","description":"optional typed replacement candidate"},
+                        "acceptLossReason": {"type":"string","description":"optional rationale for the explicit-loss candidate"},
+                    }),
+                    &["caseId", "expectedRevision"],
+                ),
+                obj_schema(
+                    json!({"case":{"type":"object"},"mode":{"type":"string"},"candidates":{"type":"array"},"approvalCreated":{"type":"boolean"},"diagnosis":{"type":"object"}}),
+                    &["case", "mode", "candidates", "approvalCreated"],
+                ),
             ),
             tool_def(
-                "recovery.cases.validate", "Validate recovery candidate",
+                "recovery.cases.validate",
+                "Validate recovery candidate",
                 "Validate one immutable candidate against the exact workflow snapshot and persist a content-bound validation artifact.",
-                false, false,
-                obj_schema(json!({
-                    "caseId": {"type":"string","description":"the tenant-scoped recovery case"},
-                    "expectedRevision": {"type":"integer","description":"exact current case revision"},
-                    "candidateArtifactId": {"type":"string","description":"immutable candidate artifact id"},
-                }), &["caseId","expectedRevision","candidateArtifactId"]),
-                obj_schema(json!({"case":{"type":"object"},"validation":{"type":"object"},"passed":{"type":"boolean"},"approvalCreated":{"type":"boolean"}}), &["case","validation","passed","approvalCreated"]),
+                false,
+                false,
+                obj_schema(
+                    json!({
+                        "caseId": {"type":"string","description":"the tenant-scoped recovery case"},
+                        "expectedRevision": {"type":"integer","description":"exact current case revision"},
+                        "candidateArtifactId": {"type":"string","description":"immutable candidate artifact id"},
+                    }),
+                    &["caseId", "expectedRevision", "candidateArtifactId"],
+                ),
+                obj_schema(
+                    json!({"case":{"type":"object"},"validation":{"type":"object"},"passed":{"type":"boolean"},"approvalCreated":{"type":"boolean"}}),
+                    &["case", "validation", "passed", "approvalCreated"],
+                ),
             ),
             tool_def(
-                "recovery.cases.apply", "Apply recovery candidate",
+                "recovery.cases.apply",
+                "Apply recovery candidate",
                 "Apply an immutable validated candidate only after an independent active human approval. MCP never creates approvals.",
-                false, true,
-                obj_schema(json!({
-                    "caseId": {"type":"string","description":"the tenant-scoped recovery case"},
-                    "expectedRevision": {"type":"integer","description":"exact current case revision"},
-                    "candidateArtifactId": {"type":"string","description":"immutable candidate artifact id"},
-                    "validationArtifactId": {"type":"string","description":"passing validation artifact bound to the candidate"},
-                }), &["caseId","expectedRevision","candidateArtifactId","validationArtifactId"]),
-                obj_schema(json!({"runId":{"type":"string"},"sourceNodeId":{"type":"string"},"decision":{"type":"string"},"resumed":{"type":"boolean"},"resolvedCaseIds":{"type":["array","null"]}}), &["runId","sourceNodeId","decision","resumed","resolvedCaseIds"]),
+                false,
+                true,
+                obj_schema(
+                    json!({
+                        "caseId": {"type":"string","description":"the tenant-scoped recovery case"},
+                        "expectedRevision": {"type":"integer","description":"exact current case revision"},
+                        "candidateArtifactId": {"type":"string","description":"immutable candidate artifact id"},
+                        "validationArtifactId": {"type":"string","description":"passing validation artifact bound to the candidate"},
+                    }),
+                    &[
+                        "caseId",
+                        "expectedRevision",
+                        "candidateArtifactId",
+                        "validationArtifactId",
+                    ],
+                ),
+                obj_schema(
+                    json!({"runId":{"type":"string"},"sourceNodeId":{"type":"string"},"decision":{"type":"string"},"resumed":{"type":"boolean"},"resolvedCaseIds":{"type":["array","null"]}}),
+                    &[
+                        "runId",
+                        "sourceNodeId",
+                        "decision",
+                        "resumed",
+                        "resolvedCaseIds",
+                    ],
+                ),
             ),
             tool_def(
-                "catalog.describe", "Describe capabilities",
+                "catalog.describe",
+                "Describe capabilities",
                 "Describe what a workflow can use: document shape, step types with examples, built-in tools, triggers, saved subworkflows, and credential names with status. Never returns secret values.",
-                true, false,
-                obj_schema(json!({
-                    "section": {"type":"string","description":"nodes, tools, credentials, triggers or subworkflows; omit for an index"},
-                    "tool": {"type":"string","description":"with section=tools, return this tool's full input fields and example"},
-                }), &[]),
-                obj_schema(json!({
-                    "catalogVersion":{"type":"string"},"sections":{"type":"array"},"nodeTypes":{"type":"array"},
-                    "toolCount":{"type":"integer"},"credentialCount":{"type":"integer"},"documentShape":{"type":"string"},
-                    "templates":{"type":"string"},"tools":{"type":"array"},"tool":{"type":"object"},
-                    "credentials":{"type":"array"},"mcpTools":{"type":"array"},"warnings":{"type":"array"},
-                    "triggers":{"type":"array"},"subworkflows":{"type":"array"},
-                }), &["catalogVersion"]),
+                true,
+                false,
+                obj_schema(
+                    json!({
+                        "section": {"type":"string","description":"nodes, tools, credentials, triggers or subworkflows; omit for an index"},
+                        "tool": {"type":"string","description":"with section=tools, return this tool's full input fields and example"},
+                    }),
+                    &[],
+                ),
+                obj_schema(
+                    json!({
+                        "catalogVersion":{"type":"string"},"sections":{"type":"array"},"nodeTypes":{"type":"array"},
+                        "toolCount":{"type":"integer"},"credentialCount":{"type":"integer"},"documentShape":{"type":"string"},
+                        "templates":{"type":"string"},"tools":{"type":"array"},"tool":{"type":"object"},
+                        "credentials":{"type":"array"},"mcpTools":{"type":"array"},"warnings":{"type":"array"},
+                        "triggers":{"type":"array"},"subworkflows":{"type":"array"},
+                    }),
+                    &["catalogVersion"],
+                ),
             ),
             tool_def(
-                "workflows.validate", "Validate workflow",
+                "workflows.validate",
+                "Validate workflow",
                 "Check a workflow document against the gate workflows.save applies, plus readiness and tenant bindings. Returns every issue with a suggestion and saves nothing.",
-                true, false,
-                obj_schema(json!({"workflow":{"type":"object","description":"the workflow document to check; nothing is saved"}}), &["workflow"]),
-                obj_schema(json!({"valid":{"type":"boolean"},"issues":{"type":"array"},"readiness":{"type":"object"},"bindings":{"type":"object"},"bindingsWithheld":{"type":"string"}}), &["valid","issues"]),
+                true,
+                false,
+                obj_schema(
+                    json!({"workflow":{"type":"object","description":"the workflow document to check; nothing is saved"}}),
+                    &["workflow"],
+                ),
+                obj_schema(
+                    json!({"valid":{"type":"boolean"},"issues":{"type":"array"},"readiness":{"type":"object"},"bindings":{"type":"object"},"bindingsWithheld":{"type":"string"}}),
+                    &["valid", "issues"],
+                ),
             ),
             tool_def(
-                "catalog.list_types", "List catalog types",
+                "catalog.list_types",
+                "List catalog types",
                 "List the organization's context catalog types and their entry counts. Non-secret operational metadata only.",
-                true, false, empty_input,
+                true,
+                false,
+                empty_input,
                 obj_schema(json!({"types":{"type":"array"}}), &["types"]),
             ),
             tool_def(
-                "catalog.lookup", "Lookup catalog context",
+                "catalog.lookup",
+                "Lookup catalog context",
                 "Resolve an organization context catalog entry by type and key, optionally following up to 2 relation hops and reading an attribute. Never returns secrets.",
-                true, false,
-                obj_schema(json!({
-                    "type": {"type":"string","description":"catalog type slug (e.g. service, team)"},
-                    "key": {"type":"string","description":"external key of the catalog entry to resolve"},
-                    "fallbackKey": {"type":"string","description":"optional fallback external key tried if key is not found"},
-                    "path": {"type":"string","description":"optional dot path with up to 2 relation hops and an attribute (e.g. owned_by.slack_channel)"},
-                }), &["type","key"]),
-                obj_schema(json!({
-                    "found":{"type":"boolean"},"type":{"type":"string"},"key":{"type":"string"},
-                    "resolvedKey":{"type":["string","null"]},"path":{"type":"string"},"hops":{"type":"integer"},
-                    "cycleDetected":{"type":"boolean"},"entry":{"type":["object","null"]},"value":{},
-                }), &["found","type","key","resolvedKey","path","hops","cycleDetected","entry","value"]),
+                true,
+                false,
+                obj_schema(
+                    json!({
+                        "type": {"type":"string","description":"catalog type slug (e.g. service, team)"},
+                        "key": {"type":"string","description":"external key of the catalog entry to resolve"},
+                        "fallbackKey": {"type":"string","description":"optional fallback external key tried if key is not found"},
+                        "path": {"type":"string","description":"optional dot path with up to 2 relation hops and an attribute (e.g. owned_by.slack_channel)"},
+                    }),
+                    &["type", "key"],
+                ),
+                obj_schema(
+                    json!({
+                        "found":{"type":"boolean"},"type":{"type":"string"},"key":{"type":"string"},
+                        "resolvedKey":{"type":["string","null"]},"path":{"type":"string"},"hops":{"type":"integer"},
+                        "cycleDetected":{"type":"boolean"},"entry":{"type":["object","null"]},"value":{},
+                    }),
+                    &[
+                        "found",
+                        "type",
+                        "key",
+                        "resolvedKey",
+                        "path",
+                        "hops",
+                        "cycleDetected",
+                        "entry",
+                        "value",
+                    ],
+                ),
             ),
             tool_def(
-                "workflows.get", "Get workflow",
+                "workflows.get",
+                "Get workflow",
                 "Read one active workflow: its document with secret-shaped literals removed, recent versions, and schedules with their next fire time.",
-                true, false,
-                obj_schema(json!({
-                    "workflowId": {"type":"string","description":"active workflow id"},
-                    "version": {"type":"integer","description":"exact version number; omit for the latest"},
-                    "includeDocument": {"type":"boolean","description":"default true; false returns only versions and schedules"},
-                }), &["workflowId"]),
-                obj_schema(json!({
-                    "workflowId":{"type":"string"},"name":{"type":"string"},"status":{"type":"string"},
-                    "versions":{"type":"array"},"schedules":{"type":"array"},"version":{"type":"integer"},
-                    "versionId":{"type":"string"},"document":{"type":"object"},
-                }), &["workflowId","name","status","versions","schedules"]),
+                true,
+                false,
+                obj_schema(
+                    json!({
+                        "workflowId": {"type":"string","description":"active workflow id"},
+                        "version": {"type":"integer","description":"exact version number; omit for the latest"},
+                        "includeDocument": {"type":"boolean","description":"default true; false returns only versions and schedules"},
+                    }),
+                    &["workflowId"],
+                ),
+                obj_schema(
+                    json!({
+                        "workflowId":{"type":"string"},"name":{"type":"string"},"status":{"type":"string"},
+                        "versions":{"type":"array"},"schedules":{"type":"array"},"version":{"type":"integer"},
+                        "versionId":{"type":"string"},"document":{"type":"object"},
+                    }),
+                    &["workflowId", "name", "status", "versions", "schedules"],
+                ),
             ),
             tool_def(
-                "workflows.rollback", "Roll back workflow",
+                "workflows.rollback",
+                "Roll back workflow",
                 "Append an older version as the new latest immutable version and reconcile its schedules.",
-                false, false,
-                obj_schema(json!({
-                    "workflowId": {"type":"string","description":"active workflow id"},
-                    "sourceVersionId": {"type":"string","description":"version id to restore as a new immutable version"},
-                }), &["workflowId","sourceVersionId"]),
-                obj_schema(json!({"workflowId":{"type":"string"},"versionId":{"type":"string"},"version":{"type":"integer"},"sourceVersion":{"type":"integer"}}), &["workflowId","versionId","version","sourceVersion"]),
+                false,
+                false,
+                obj_schema(
+                    json!({
+                        "workflowId": {"type":"string","description":"active workflow id"},
+                        "sourceVersionId": {"type":"string","description":"version id to restore as a new immutable version"},
+                    }),
+                    &["workflowId", "sourceVersionId"],
+                ),
+                obj_schema(
+                    json!({"workflowId":{"type":"string"},"versionId":{"type":"string"},"version":{"type":"integer"},"sourceVersion":{"type":"integer"}}),
+                    &["workflowId", "versionId", "version", "sourceVersion"],
+                ),
             ),
             tool_def(
-                "workflows.deactivate", "Deactivate workflow",
+                "workflows.deactivate",
+                "Deactivate workflow",
                 "Move a workflow to the trash: its schedules stop, its active rollout is cancelled and new runs are refused. workflows.reactivate undoes it until retention purges it.",
-                false, true, wf_id_input.clone(), active_output(),
+                false,
+                true,
+                wf_id_input.clone(),
+                active_output(),
             ),
             tool_def(
-                "workflows.reactivate", "Reactivate workflow",
+                "workflows.reactivate",
+                "Reactivate workflow",
                 "Restore a deactivated workflow and rebuild its schedules from the latest version.",
-                false, false, wf_id_input.clone(), active_output(),
+                false,
+                false,
+                wf_id_input.clone(),
+                active_output(),
             ),
             tool_def(
-                "workflows.pause", "Pause workflow",
+                "workflows.pause",
+                "Pause workflow",
                 "Stop new runs of a workflow. Its versions, schedules and any active rollout stay as they are: schedule ticks are skipped, trigger events are held until workflows.resume, and runs in progress continue.",
-                false, false,
-                obj_schema(json!({
-                    "workflowId": {"type":"string","description":"workflow id"},
-                    "reason": {"type":"string","description":"short reason shown to operators, at most 500 characters"},
-                }), &["workflowId"]),
-                obj_schema(json!({"workflowId":{"type":"string"},"status":{"type":"string"},"changed":{"type":"boolean"}}), &["workflowId","status","changed"]),
+                false,
+                false,
+                obj_schema(
+                    json!({
+                        "workflowId": {"type":"string","description":"workflow id"},
+                        "reason": {"type":"string","description":"short reason shown to operators, at most 500 characters"},
+                    }),
+                    &["workflowId"],
+                ),
+                obj_schema(
+                    json!({"workflowId":{"type":"string"},"status":{"type":"string"},"changed":{"type":"boolean"}}),
+                    &["workflowId", "status", "changed"],
+                ),
             ),
             tool_def(
-                "workflows.resume", "Resume workflow",
+                "workflows.resume",
+                "Resume workflow",
                 "Lift a manual pause and start the trigger events held while it was paused, oldest first. Only a person can lift a circuit-breaker pause.",
-                false, false, wf_id_input,
-                obj_schema(json!({
-                    "workflowId":{"type":"string"},"status":{"type":"string"},"changed":{"type":"boolean"},
-                    "backfilled":{"type":"integer"},"failed":{"type":"integer"},"discarded":{"type":"integer"},
-                    "remaining":{"type":"integer"},
-                }), &["workflowId","status","changed","backfilled","failed","discarded","remaining"]),
+                false,
+                false,
+                wf_id_input,
+                obj_schema(
+                    json!({
+                        "workflowId":{"type":"string"},"status":{"type":"string"},"changed":{"type":"boolean"},
+                        "backfilled":{"type":"integer"},"failed":{"type":"integer"},"discarded":{"type":"integer"},
+                        "remaining":{"type":"integer"},
+                    }),
+                    &[
+                        "workflowId",
+                        "status",
+                        "changed",
+                        "backfilled",
+                        "failed",
+                        "discarded",
+                        "remaining",
+                    ],
+                ),
             ),
             tool_def(
-                "runs.output", "Read run output",
+                "runs.output",
+                "Read run output",
                 "Read a run's declared output and its steps' outputs, with secret-shaped literals removed and each value bounded to 32000 bytes.",
-                true, false,
-                obj_schema(json!({
-                    "runId": {"type":"string","description":"the run to read"},
-                    "nodeId": {"type":"string","description":"only this step's output"},
-                }), &["runId"]),
-                obj_schema(json!({"runId":{"type":"string"},"status":{"type":"string"},"workflowVersionId":{"type":"string"},"output":{},"steps":{"type":"object"}}), &["runId","status","workflowVersionId","steps"]),
+                true,
+                false,
+                obj_schema(
+                    json!({
+                        "runId": {"type":"string","description":"the run to read"},
+                        "nodeId": {"type":"string","description":"only this step's output"},
+                    }),
+                    &["runId"],
+                ),
+                obj_schema(
+                    json!({"runId":{"type":"string"},"status":{"type":"string"},"workflowVersionId":{"type":"string"},"output":{},"steps":{"type":"object"}}),
+                    &["runId", "status", "workflowVersionId", "steps"],
+                ),
             ),
             tool_def(
-                "runs.cancel", "Cancel run",
+                "runs.cancel",
+                "Cancel run",
                 "Cancel a run that has not finished. Effects already applied are not undone.",
-                false, true,
-                obj_schema(json!({
-                    "runId": {"type":"string","description":"the run to cancel"},
-                    "reason": {"type":"string","description":"bounded operator reason"},
-                }), &["runId"]),
-                obj_schema(json!({"runId":{"type":"string"},"status":{"type":"string"},"cancelledChildren":{"type":"integer"}}), &["runId","status","cancelledChildren"]),
+                false,
+                true,
+                obj_schema(
+                    json!({
+                        "runId": {"type":"string","description":"the run to cancel"},
+                        "reason": {"type":"string","description":"bounded operator reason"},
+                    }),
+                    &["runId"],
+                ),
+                obj_schema(
+                    json!({"runId":{"type":"string"},"status":{"type":"string"},"cancelledChildren":{"type":"integer"}}),
+                    &["runId", "status", "cancelledChildren"],
+                ),
             ),
         ]
     });
@@ -1898,13 +2265,19 @@ mod tests {
 
     #[test]
     fn www_authenticate_matches_bearer_and_oauth_metadata() {
-        assert_eq!(www_authenticate_header(None, false), r#"Bearer realm="janusly""#);
+        assert_eq!(
+            www_authenticate_header(None, false),
+            r#"Bearer realm="janusly""#
+        );
         assert_eq!(
             www_authenticate_header(None, true),
             r#"Bearer realm="janusly", error="invalid_token""#
         );
         assert_eq!(
-            www_authenticate_header(Some("https://x.test/.well-known/oauth-protected-resource/mcp"), true),
+            www_authenticate_header(
+                Some("https://x.test/.well-known/oauth-protected-resource/mcp"),
+                true
+            ),
             r#"Bearer realm="janusly", resource_metadata="https://x.test/.well-known/oauth-protected-resource/mcp", error="invalid_token""#
         );
     }
@@ -1935,9 +2308,10 @@ mod tests {
         let ok = parse_page_bounds(10, "2026-01-01T00:00:00Z|id-1").unwrap();
         assert_eq!(ok.before_id, "id-1");
 
-        let args: Map<String, Value> =
-            serde_json::from_value(json!({"workflowId": "wf-1", "runId": "bad id!", "draftId": "d_1"}))
-                .unwrap();
+        let args: Map<String, Value> = serde_json::from_value(
+            json!({"workflowId": "wf-1", "runId": "bad id!", "draftId": "d_1"}),
+        )
+        .unwrap();
         let subj = call_subject(Some(&args)).unwrap();
         assert_eq!(subj.get("workflowId").map(String::as_str), Some("wf-1"));
         assert_eq!(subj.get("draftId").map(String::as_str), Some("d_1"));

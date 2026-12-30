@@ -1,5 +1,5 @@
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -391,11 +391,20 @@ mod tests {
         .to_string();
         let preview = project_trigger_event_preview("webhook", Some(&payload));
         assert_eq!(preview.provider.as_deref(), Some("stripe"));
-        assert_eq!(preview.event_type.as_deref(), Some("invoice.payment_failed"));
-        assert!(preview.payload_preview.contains("\"apiKey\":\"[redacted]\""));
-        assert!(preview
-            .payload_preview
-            .contains("\"authorization\":\"[redacted]\""));
+        assert_eq!(
+            preview.event_type.as_deref(),
+            Some("invoice.payment_failed")
+        );
+        assert!(
+            preview
+                .payload_preview
+                .contains("\"apiKey\":\"[redacted]\"")
+        );
+        assert!(
+            preview
+                .payload_preview
+                .contains("\"authorization\":\"[redacted]\"")
+        );
         assert!(preview.payload_preview.contains("\"tokens\":42"));
 
         let pd = project_trigger_event_preview(
@@ -413,7 +422,10 @@ mod tests {
 
     #[test]
     fn encoding_negotiation_and_etag() {
-        assert_eq!(negotiate_encoding("gzip, deflate, br", &["gzip"]), Some("gzip"));
+        assert_eq!(
+            negotiate_encoding("gzip, deflate, br", &["gzip"]),
+            Some("gzip")
+        );
         assert_eq!(negotiate_encoding("gzip;q=0", &["gzip"]), None);
         assert_eq!(negotiate_encoding("*;q=0.5", &["gzip"]), Some("gzip"));
         let tag = strong_etag(b"hello");

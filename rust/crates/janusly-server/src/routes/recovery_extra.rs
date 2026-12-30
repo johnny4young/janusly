@@ -1,36 +1,36 @@
 use std::collections::BTreeMap;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration, Utc};
 use janusly_core::drills::{
+    DrillOutcome, DrillOutcomeFacts, RecoveryValidationReport, RecoveryValidationSample,
     build_recovery_drill_outcome, build_recovery_validation_report, replay_item_failure_code,
-    validation_resolution_mode, DrillOutcome, DrillOutcomeFacts, RecoveryValidationReport,
-    RecoveryValidationSample,
+    validation_resolution_mode,
 };
 use janusly_core::evidence::{
-    parse_strict_evidence_json, verify_recovery_evidence, EvidenceJsonError,
-    RECOVERY_EVIDENCE_VERIFY_MAX_BYTES,
+    EvidenceJsonError, RECOVERY_EVIDENCE_VERIFY_MAX_BYTES, parse_strict_evidence_json,
+    verify_recovery_evidence,
 };
 use janusly_core::rbac::Role;
 use janusly_core::signature::{self, SignatureContext};
 use janusly_core::wire::{
     format_millis_utc, format_rfc3339_nano, format_rfc3339_nano_local, raw_or_null,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::recovery::{self as db_rec, RecoveryQueueFilter};
 use janusly_db::recovery_extra::{
     self as db_extra, ActivatePlaybookError, RecoveryPlaybookRow, RecoveryValidationDbRow,
     ReplayCampaignItemRow, ReplayCampaignRow,
 };
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::recovery::{failure_clusters_value, queue_row_view, recovery_metrics_value};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
@@ -205,7 +205,8 @@ pub async fn get_drill_outcome(
         ));
     }
 
-    let Ok(Some(row)) = db_extra::query_drill_outcome_facts(pool, &ctx.org_id, dead_letter_id).await
+    let Ok(Some(row)) =
+        db_extra::query_drill_outcome_facts(pool, &ctx.org_id, dead_letter_id).await
     else {
         return write_unversioned(OpResult::error(
             StatusCode::NOT_FOUND,
@@ -553,10 +554,7 @@ fn campaign_view(row: &ReplayCampaignRow) -> Value {
 }
 
 fn campaign_item_view(item: &ReplayCampaignItemRow) -> Value {
-    let error_code = item
-        .error
-        .as_deref()
-        .map(replay_item_failure_code);
+    let error_code = item.error.as_deref().map(replay_item_failure_code);
     json!({
         "attemptCount": item.attempt_count,
         "campaignId": item.campaign_id,
@@ -949,7 +947,9 @@ pub async fn activate_playbook(
     )
     .await;
 
-    write_unversioned(OpResult::ok(&json!({ "playbook": playbook_view(&playbook) })))
+    write_unversioned(OpResult::ok(
+        &json!({ "playbook": playbook_view(&playbook) }),
+    ))
 }
 
 pub async fn retire_playbook(
@@ -1025,16 +1025,14 @@ pub async fn retire_playbook(
         .await;
     }
 
-    write_unversioned(OpResult::ok(&json!({ "playbook": playbook_view(&playbook) })))
+    write_unversioned(OpResult::ok(
+        &json!({ "playbook": playbook_view(&playbook) }),
+    ))
 }
 
 /* ----------------------------- evidence verify ----------------------------- */
 
-async fn verify_evidence_core(
-    state: &AppState,
-    ctx: &AuthContext,
-    body: Body,
-) -> OpResult {
+async fn verify_evidence_core(state: &AppState, ctx: &AuthContext, body: Body) -> OpResult {
     let Some(signing_keys) = state.auth.as_ref().map(|a| a.signing_keys()) else {
         return OpResult::internal_error();
     };
@@ -1045,7 +1043,9 @@ async fn verify_evidence_core(
             return OpResult::error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "server_request_failed",
-                format!("Request body too large. Limit is {RECOVERY_EVIDENCE_VERIFY_MAX_BYTES} bytes"),
+                format!(
+                    "Request body too large. Limit is {RECOVERY_EVIDENCE_VERIFY_MAX_BYTES} bytes"
+                ),
                 None,
             );
         }
@@ -1136,5 +1136,8 @@ pub async fn verify_evidence_v1(
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    write_versioned(&request_id.0, verify_evidence_core(&state, &ctx, body).await)
+    write_versioned(
+        &request_id.0,
+        verify_evidence_core(&state, &ctx, body).await,
+    )
 }

@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -12,10 +12,10 @@ use crate::evidence::{scrub_evidence_text, scrub_guidance_secrets};
 use crate::grammar::is_sensitive_key;
 use crate::orgconfig::scrub_secret_shapes;
 use crate::recovery_ops::truncate_chars;
-use crate::signature::{normalize_json, SignatureContext};
+use crate::signature::{SignatureContext, normalize_json};
 use crate::workflow::{
-    check_workflow_readiness, has_approval_ancestor, is_sensitive_action, parse_workflow, Edge,
-    Node, ReadinessOptions, Workflow,
+    Edge, Node, ReadinessOptions, Workflow, check_workflow_readiness, has_approval_ancestor,
+    is_sensitive_action, parse_workflow,
 };
 use crate::workflow_validate::{
     parse_input_schema_value, validate_input_value, validate_workflow_draft,
@@ -318,7 +318,10 @@ fn parse_rate_quad(raw: &str, static_price: Option<&ModelPrice>) -> Option<(f64,
     }
     let cache_write = rates[0] * (sp.cache_write_5m_usd_per_1m / sp.input_usd_per_1m);
     let cache_read = rates[0] * (sp.cache_read_usd_per_1m / sp.input_usd_per_1m);
-    if !cache_write.is_finite() || cache_write <= 0.0 || !cache_read.is_finite() || cache_read <= 0.0
+    if !cache_write.is_finite()
+        || cache_write <= 0.0
+        || !cache_read.is_finite()
+        || cache_read <= 0.0
     {
         return None;
     }
@@ -676,8 +679,13 @@ fn repair_truncated(text: &str) -> Option<String> {
     let trimmed_end = repaired.trim_end_matches([' ', '\t', '\n', '\r']);
     let trimmed_end = trimmed_end.strip_suffix(',').unwrap_or(trimmed_end);
     repaired = trimmed_end.to_owned();
-    if repaired.trim_end_matches([' ', '\t', '\n', '\r']).ends_with(':') {
-        repaired = repaired.trim_end_matches([' ', '\t', '\n', '\r']).to_owned();
+    if repaired
+        .trim_end_matches([' ', '\t', '\n', '\r'])
+        .ends_with(':')
+    {
+        repaired = repaired
+            .trim_end_matches([' ', '\t', '\n', '\r'])
+            .to_owned();
         repaired.push_str("null");
     }
     for opener in stack.into_iter().rev() {
@@ -712,9 +720,11 @@ pub fn redact_values(value: &Value, redacted_values: &[String]) -> Value {
     }
     match value {
         Value::String(s) => Value::String(redact_string(s, redacted_values)),
-        Value::Array(arr) => {
-            Value::Array(arr.iter().map(|v| redact_values(v, redacted_values)).collect())
-        }
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| redact_values(v, redacted_values))
+                .collect(),
+        ),
         Value::Object(map) => {
             let mut out = Map::with_capacity(map.len());
             for (k, v) in map {
@@ -815,7 +825,11 @@ pub fn bound_persist_payload(raw: Vec<u8>, max_bytes: usize) -> Vec<u8> {
     best
 }
 
-pub fn safe_persist_payload(value: &Value, redacted_values: &[String], max_bytes: Option<usize>) -> String {
+pub fn safe_persist_payload(
+    value: &Value,
+    redacted_values: &[String],
+    max_bytes: Option<usize>,
+) -> String {
     let working = if redacted_values.is_empty() {
         redact_sensitive_keys(value)
     } else {
@@ -1095,13 +1109,14 @@ pub fn prepare_memory_text(
 
 fn scrub_memory_value(value: &Value, redacted_values: &[String]) -> Value {
     match value {
-        Value::String(s) => Value::String(redact_string(
-            &scrub_guidance_secrets(s),
-            redacted_values,
-        )),
-        Value::Array(arr) => {
-            Value::Array(arr.iter().map(|v| scrub_memory_value(v, redacted_values)).collect())
+        Value::String(s) => {
+            Value::String(redact_string(&scrub_guidance_secrets(s), redacted_values))
         }
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| scrub_memory_value(v, redacted_values))
+                .collect(),
+        ),
         Value::Object(map) => {
             let mut out = Map::with_capacity(map.len());
             for (k, v) in map {
@@ -1685,7 +1700,11 @@ pub fn token_overlap(a: &str, b: &str) -> f64 {
     intersection as f64 / union as f64
 }
 
-pub fn score_output_non_llm(scorer_kind: &str, output: &str, expected: &str) -> (f64, &'static str) {
+pub fn score_output_non_llm(
+    scorer_kind: &str,
+    output: &str,
+    expected: &str,
+) -> (f64, &'static str) {
     let (output, _) = bounded_experiment_text(output, EXPERIMENT_MAX_ARM_OUTPUT_BYTES);
     let (expected, _) = bounded_experiment_text(expected, EXPERIMENT_MAX_EXPECTED_BYTES);
     match scorer_kind {

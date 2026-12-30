@@ -1,23 +1,23 @@
 use std::collections::HashSet;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Utc};
 use janusly_core::ops_rollout::{
-    config_has_secret_template, evaluate_investigation, have_compatible_workflow_rollout_triggers,
-    investigation_step_window, qualification_required, resolve_recovery_autonomy_profile,
-    step_credentials, valid_rollout_bounds, InvestigationFacts, RecoveryFailureClass,
-    RolloutEvidence, UpstreamReading, RECOVERY_QUALIFICATION_DATASET_VERSION,
+    InvestigationFacts, RECOVERY_QUALIFICATION_DATASET_VERSION, RecoveryFailureClass,
+    RolloutEvidence, UpstreamReading, config_has_secret_template, evaluate_investigation,
+    have_compatible_workflow_rollout_triggers, investigation_step_window, qualification_required,
+    resolve_recovery_autonomy_profile, step_credentials, valid_rollout_bounds,
 };
 use janusly_core::orgconfig::{json_number, scrub_secret_shapes};
 use janusly_core::rbac::Role;
 use janusly_core::recovery_ops::{qualify_recovery_candidate, to_receipt_summary};
-use janusly_core::signature::{normalize_json, SignatureContext};
+use janusly_core::signature::{SignatureContext, normalize_json};
 use janusly_core::tools::sanitize_operator_reason;
 use janusly_core::wire::{format_millis_utc, format_rfc3339_nano_local};
-use janusly_core::workflow::{parse_workflow, RecoveryContract, Workflow};
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_core::workflow::{RecoveryContract, Workflow, parse_workflow};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::ops_rollout::{
     self as db_or, CreateRolloutOutcome, CreateRolloutParams, FinishRolloutOutcome,
     RecoveryCaseArtifactRow, RecoveryCaseDetailRow, RecoveryCaseTransitionRow,
@@ -28,12 +28,12 @@ use janusly_db::runs as db_runs;
 use janusly_db::system_ops as db_sys;
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -567,7 +567,10 @@ async fn decide_rollout_core(
             };
             let mut params = Map::new();
             params.insert("sampleSize".to_owned(), json!(ev.sample_size));
-            params.insert("minimumSampleSize".to_owned(), json!(ev.minimum_sample_size));
+            params.insert(
+                "minimumSampleSize".to_owned(),
+                json!(ev.minimum_sample_size),
+            );
             params.insert(
                 "successRatePercent".to_owned(),
                 ev.success_rate_percent
@@ -585,7 +588,9 @@ async fn decide_rollout_core(
                 Some(params),
             )
         }
-        FinishRolloutOutcome::Updated(row) => OpResult::ok(&json!({ "rollout": rollout_view(&row) })),
+        FinishRolloutOutcome::Updated(row) => {
+            OpResult::ok(&json!({ "rollout": rollout_view(&row) }))
+        }
     }
 }
 
@@ -1371,7 +1376,9 @@ pub(crate) fn recovery_artifact_view(row: &RecoveryCaseArtifactRow) -> Value {
     })
 }
 
-fn parse_run_workflow_contract(input_json: Option<&RawValue>) -> Result<Option<RecoveryContract>, ()> {
+fn parse_run_workflow_contract(
+    input_json: Option<&RawValue>,
+) -> Result<Option<RecoveryContract>, ()> {
     let raw = input_json.ok_or(())?;
     let env: RunInputWorkflowEnvelope = serde_json::from_str(raw.get()).map_err(|_| ())?;
     let wf_raw = env.workflow.ok_or(())?;
@@ -1409,10 +1416,12 @@ async fn recovery_case_detail_core(pool: &PgPool, org_id: &str, case_id: &str) -
     };
 
     let contract = match db_runs::get_run(pool, &item.run_id, org_id).await {
-        Ok(Some(run)) => match parse_run_workflow_contract(run.input_json.as_ref().map(|j| j.0.as_ref())) {
-            Ok(c) => c,
-            Err(()) => return OpResult::internal_error(),
-        },
+        Ok(Some(run)) => {
+            match parse_run_workflow_contract(run.input_json.as_ref().map(|j| j.0.as_ref())) {
+                Ok(c) => c,
+                Err(()) => return OpResult::internal_error(),
+            }
+        }
         Ok(None) => None,
         Err(_) => return OpResult::internal_error(),
     };

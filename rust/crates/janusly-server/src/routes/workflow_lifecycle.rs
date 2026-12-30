@@ -1,30 +1,30 @@
 use std::collections::{HashMap, HashSet};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::Utc;
 use janusly_core::agentclient::parse_capabilities;
 use janusly_core::orgconfig::{
-    get_definition, parse_tool_approval_policy, resolve_one, APPROVALS_REQUIRE_SECOND_PERSON_KEY,
-    TOOL_APPROVAL_POLICY_KEY,
+    APPROVALS_REQUIRE_SECOND_PERSON_KEY, TOOL_APPROVAL_POLICY_KEY, get_definition,
+    parse_tool_approval_policy, resolve_one,
 };
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::tools::{
-    builtin_catalog_entries, catalog_digest, primitive_capabilities, project_exposed_mcp_tools,
-    sanitize_operator_reason, trigger_capabilities, AuthoringCatalog, CredentialCapability,
-    RawExposedMcpRow, SubworkflowCapability, CATALOG_SCHEMA_VERSION, MAX_DYNAMIC_CATALOG_ENTRIES,
-    MAX_OPERATOR_REASON_RUNES, WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER,
-    WORKFLOW_STATUS_PAUSED_MANUAL,
+    AuthoringCatalog, CATALOG_SCHEMA_VERSION, CredentialCapability, MAX_DYNAMIC_CATALOG_ENTRIES,
+    MAX_OPERATOR_REASON_RUNES, RawExposedMcpRow, SubworkflowCapability,
+    WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER, WORKFLOW_STATUS_PAUSED_MANUAL, builtin_catalog_entries,
+    catalog_digest, primitive_capabilities, project_exposed_mcp_tools, sanitize_operator_reason,
+    trigger_capabilities,
 };
 use janusly_core::wire::format_rfc3339_nano_local;
 use janusly_core::workflow::{
-    agent_step_opted_in, agent_step_writes, canonical_workflow_document, ceiling_permissions,
-    ceiling_tools, extract_workflow_schedules, mcp_write_tools, parse_permission_ceiling,
-    parse_workflow, stdio_org, WriteGate, WriteGateResult, AGENT_WRITE_GATE, CLIENT_WRITE_GATE,
-    MCP_CEILING_SETTING, MCP_WRITE_GATE,
+    AGENT_WRITE_GATE, CLIENT_WRITE_GATE, MCP_CEILING_SETTING, MCP_WRITE_GATE, WriteGate,
+    WriteGateResult, agent_step_opted_in, agent_step_writes, canonical_workflow_document,
+    ceiling_permissions, ceiling_tools, extract_workflow_schedules, mcp_write_tools,
+    parse_permission_ceiling, parse_workflow, stdio_org,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::org_admin as db_org;
 use janusly_db::workflow_lifecycle::{
     self as db_wfl, PreparedRollback, ReactivateWorkflowError, RollbackWorkflowError,
@@ -32,12 +32,12 @@ use janusly_db::workflow_lifecycle::{
 };
 use janusly_db::workflow_meta as db_meta;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::authenticate_and_gate;
 use crate::{AppState, RequestId};
 
@@ -71,15 +71,8 @@ pub async fn get_tools_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let _ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AUTH_ONLY_GATE,
-    )
-    .await
+    let _ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -94,15 +87,8 @@ pub async fn get_tools_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let _ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AUTH_ONLY_GATE,
-    )
-    .await
+    let _ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -684,7 +670,10 @@ async fn rollback_workflow_core(pool: &PgPool, ctx: &AuthContext, body: Body) ->
         }
         Err(RollbackWorkflowError::Conflict) => {
             let mut details = Map::new();
-            details.insert("attempts".to_owned(), json!(WORKFLOW_VERSION_WRITE_ATTEMPTS));
+            details.insert(
+                "attempts".to_owned(),
+                json!(WORKFLOW_VERSION_WRITE_ATTEMPTS),
+            );
             return OpResult::error(
                 StatusCode::CONFLICT,
                 "workflows_rollback_conflict",
@@ -790,7 +779,10 @@ fn write_kind_view(
     in_ceiling: bool,
 ) -> Map<String, Value> {
     let mut server = Map::new();
-    server.insert("on".to_owned(), json!(checked != WriteGateResult::BlockedByServer));
+    server.insert(
+        "on".to_owned(),
+        json!(checked != WriteGateResult::BlockedByServer),
+    );
     if checked == WriteGateResult::BlockedByServer {
         server.insert("setting".to_owned(), json!(gate.setting));
     }
@@ -814,19 +806,13 @@ pub async fn get_write_keys_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        ADMIN_CONFIG_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, ADMIN_CONFIG_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(resolver) = state.auth.as_ref() else {
         return write_versioned(&req_id, OpResult::internal_error());
     };
@@ -899,7 +885,9 @@ pub async fn get_write_keys_v1(
     let mut operator_val = Value::Null;
     let mut operator_tools: Vec<String> = Vec::new();
     if ctx.org_id == stdio_org(&lookup_env)
-        && lookup_env("JANUSLY_AGENT_TOKEN").unwrap_or_default().is_empty()
+        && lookup_env("JANUSLY_AGENT_TOKEN")
+            .unwrap_or_default()
+            .is_empty()
     {
         if let Ok(perms) =
             parse_permission_ceiling(&lookup_env(MCP_CEILING_SETTING).unwrap_or_default())
@@ -979,41 +967,33 @@ pub async fn get_write_keys_v1(
     );
     client_kind.insert("tools".to_owned(), Value::Array(outbound));
 
-    let approval_required: Vec<String> = match db_org::get_org_config_value(
-        pool,
-        &ctx.org_id,
-        TOOL_APPROVAL_POLICY_KEY,
-    )
-    .await
-    {
-        Ok(None) => Vec::new(),
-        Ok(Some(raw)) => {
-            let Ok(text) = serde_json::from_str::<String>(raw.0.get()) else {
-                return write_versioned(&req_id, OpResult::internal_error());
-            };
-            match parse_tool_approval_policy(&text) {
-                Ok(set) => {
-                    let mut list: Vec<String> = set.into_iter().collect();
-                    list.sort();
-                    list
+    let approval_required: Vec<String> =
+        match db_org::get_org_config_value(pool, &ctx.org_id, TOOL_APPROVAL_POLICY_KEY).await {
+            Ok(None) => Vec::new(),
+            Ok(Some(raw)) => {
+                let Ok(text) = serde_json::from_str::<String>(raw.0.get()) else {
+                    return write_versioned(&req_id, OpResult::internal_error());
+                };
+                match parse_tool_approval_policy(&text) {
+                    Ok(set) => {
+                        let mut list: Vec<String> = set.into_iter().collect();
+                        list.sort();
+                        list
+                    }
+                    Err(_) => return write_versioned(&req_id, OpResult::internal_error()),
                 }
-                Err(_) => return write_versioned(&req_id, OpResult::internal_error()),
             }
-        }
-        Err(_) => return write_versioned(&req_id, OpResult::internal_error()),
-    };
+            Err(_) => return write_versioned(&req_id, OpResult::internal_error()),
+        };
 
-    let approvals_require_second_person = match db_org::get_org_config_value(
-        pool,
-        &ctx.org_id,
-        APPROVALS_REQUIRE_SECOND_PERSON_KEY,
-    )
-    .await
-    {
-        Ok(None) => false,
-        Ok(Some(raw)) => serde_json::from_str::<bool>(raw.0.get()).unwrap_or(true),
-        Err(_) => return write_versioned(&req_id, OpResult::internal_error()),
-    };
+    let approvals_require_second_person =
+        match db_org::get_org_config_value(pool, &ctx.org_id, APPROVALS_REQUIRE_SECOND_PERSON_KEY)
+            .await
+        {
+            Ok(None) => false,
+            Ok(Some(raw)) => serde_json::from_str::<bool>(raw.0.get()).unwrap_or(true),
+            Err(_) => return write_versioned(&req_id, OpResult::internal_error()),
+        };
 
     write_versioned(
         &req_id,

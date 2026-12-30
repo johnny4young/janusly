@@ -1,30 +1,30 @@
 use std::collections::{HashMap, HashSet};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
 use janusly_core::agentclient::{
+    ALL_CAPABILITIES, Capability, DEFAULT_ESCALATE_AFTER_SECONDS, DEFAULT_EXPIRY_DAYS,
+    DEFAULT_RATE_PER_MINUTE, MAX_ESCALATE_AFTER_SECONDS, MAX_EXPIRY_DAYS, MAX_GATE_TOOLS,
+    MAX_RATE_PER_MINUTE, MAX_SCOPE_TAGS, MAX_SCOPE_WORKFLOW_IDS, MIN_ESCALATE_AFTER_SECONDS,
     ceiling_tools_sorted, generate_token, is_valid_gate_pattern, missing_permissions,
-    parse_capabilities, write_tools_for_capabilities, Capability, ALL_CAPABILITIES,
-    DEFAULT_ESCALATE_AFTER_SECONDS, DEFAULT_EXPIRY_DAYS, DEFAULT_RATE_PER_MINUTE,
-    MAX_ESCALATE_AFTER_SECONDS, MAX_EXPIRY_DAYS, MAX_GATE_TOOLS, MAX_RATE_PER_MINUTE,
-    MAX_SCOPE_TAGS, MAX_SCOPE_WORKFLOW_IDS, MIN_ESCALATE_AFTER_SECONDS,
+    parse_capabilities, write_tools_for_capabilities,
 };
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::wire::format_rfc3339_nano;
 use janusly_db::agent_clients::{self as db_ac, AgentClientRow, NewAgentClient};
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::org_admin as db_org;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, AuthResolver, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{
     agent_creator_excluded as shared_agent_creator_excluded, authenticate_and_gate, query_first,
     query_pairs,
@@ -146,7 +146,10 @@ pub async fn create_v1(
             Ok(c) => c,
             Err(res) => return res,
         };
-    with_no_store(write_versioned(&req_id, create_core(&state, &ctx, body).await))
+    with_no_store(write_versioned(
+        &req_id,
+        create_core(&state, &ctx, body).await,
+    ))
 }
 
 pub async fn rotate_unversioned(
@@ -165,7 +168,9 @@ pub async fn rotate_unversioned(
             Ok(c) => c,
             Err(res) => return res,
         };
-    with_no_store(write_unversioned(rotate_core(&state, &ctx, &id, body).await))
+    with_no_store(write_unversioned(
+        rotate_core(&state, &ctx, &id, body).await,
+    ))
 }
 
 pub async fn rotate_v1(
@@ -233,7 +238,10 @@ fn with_no_store(mut res: Response<Body>) -> Response<Body> {
 }
 
 pub(crate) fn is_person_mode(mode: Mode) -> bool {
-    matches!(mode, Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession)
+    matches!(
+        mode,
+        Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession
+    )
 }
 
 fn require_person(ctx: &AuthContext) -> Option<OpResult> {
@@ -291,8 +299,14 @@ async fn list_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> OpResult {
     }
 
     let pool = resolver.pool();
-    let mut rows = match db_ac::list_agent_clients(pool, &ctx.org_id, before_at, &before_id, limit + 1)
-        .await
+    let mut rows = match db_ac::list_agent_clients(
+        pool,
+        &ctx.org_id,
+        before_at,
+        &before_id,
+        limit + 1,
+    )
+    .await
     {
         Ok(r) => r,
         Err(_) => return OpResult::internal_error(),
@@ -994,7 +1008,9 @@ async fn load_creator_grants(
         let role = resolver
             .resolve_role_from_membership(org_id, literal, Mode::Supabase)
             .await?;
-        let perms = resolver.effective_permissions(org_id, role.as_ref()).await?;
+        let perms = resolver
+            .effective_permissions(org_id, role.as_ref())
+            .await?;
         by_role.insert(literal.clone(), perms.clone());
         held.insert(user.clone(), perms);
     }
@@ -1029,7 +1045,9 @@ async fn caller_grant(
     else {
         return Ok((HashSet::new(), false));
     };
-    let perms = resolver.effective_permissions(&ctx.org_id, Some(&role)).await?;
+    let perms = resolver
+        .effective_permissions(&ctx.org_id, Some(&role))
+        .await?;
     Ok((perms, role.inherits_from == Role::Admin))
 }
 
@@ -1086,9 +1104,16 @@ async fn gate_deciders(
     let mut cache = HashMap::new();
     let mut able = Vec::with_capacity(members.len());
     for member in members {
-        if gate_decider_refusal(resolver, org_id, excluded, &mut cache, &member.user_id, &member.role)
-            .await?
-            .is_none()
+        if gate_decider_refusal(
+            resolver,
+            org_id,
+            excluded,
+            &mut cache,
+            &member.user_id,
+            &member.role,
+        )
+        .await?
+        .is_none()
         {
             able.push(member);
         }
@@ -1318,7 +1343,9 @@ pub(crate) fn sanitize_scope_values(
             return Err(input_err(
                 "invalid_scope",
                 field,
-                &format!("{field} entries must be 1-{max_len} characters without control characters"),
+                &format!(
+                    "{field} entries must be 1-{max_len} characters without control characters"
+                ),
                 None,
             ));
         }

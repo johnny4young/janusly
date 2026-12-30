@@ -8,8 +8,10 @@ use regex::Regex;
 use serde_json::{Map, Value};
 use url::Url;
 
-use crate::grammar::{validate_catalog_key, validate_catalog_path, validate_catalog_slug, whole_template_reference};
-use crate::tools::{builtin_catalog_entries, ToolField};
+use crate::grammar::{
+    validate_catalog_key, validate_catalog_path, validate_catalog_slug, whole_template_reference,
+};
+use crate::tools::{ToolField, builtin_catalog_entries};
 
 /* --------------------- HTTP Contract Validation --------------------------- */
 
@@ -32,8 +34,10 @@ pub const HTTP_MAX_REQUEST_BODY_BYTES: usize = 2 << 20;
 static METHOD_TOKEN_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$").expect("valid method regex"));
 static HOST_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
-        .expect("valid host regex")
+    Regex::new(
+        r"^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$",
+    )
+    .expect("valid host regex")
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +142,9 @@ fn parse_absolute_http_url(url_text: &str) -> bool {
         && parsed.fragment().is_none()
 }
 
-fn validate_http_headers(headers: &Map<String, Value>) -> Result<HashMap<String, String>, HttpConfigError> {
+fn validate_http_headers(
+    headers: &Map<String, Value>,
+) -> Result<HashMap<String, String>, HttpConfigError> {
     if headers.len() > HTTP_MAX_HEADER_COUNT {
         return Err(http_invalid(format!(
             "http.headers supports at most {HTTP_MAX_HEADER_COUNT} entries"
@@ -149,7 +155,9 @@ fn validate_http_headers(headers: &Map<String, Value>) -> Result<HashMap<String,
     let mut total = 0usize;
     for (name, raw_val) in headers {
         let Some(value) = raw_val.as_str() else {
-            return Err(http_invalid(format!("http.headers[{name:?}] must be a string")));
+            return Err(http_invalid(format!(
+                "http.headers[{name:?}] must be a string"
+            )));
         };
         let lower = name.to_ascii_lowercase();
         total += name.len() + value.len();
@@ -322,7 +330,9 @@ pub fn resolve_http_node_config(
             && !(allow_whole_templates && whole_template_reference(method).is_some())
             && !METHOD_TOKEN_PATTERN.is_match(method)
         {
-            return Err(http_invalid("http.method must be a valid HTTP method token"));
+            return Err(http_invalid(
+                "http.method must be a valid HTTP method token",
+            ));
         }
     }
 
@@ -630,7 +640,8 @@ fn validate_json_tree(value: &Value, depth: usize, reject_prototype: bool) -> Re
 }
 
 fn validate_bounded_json_value(value: &Value, maximum: usize) -> Result<(), String> {
-    let serialized = serde_json::to_vec(value).map_err(|_| "value must be valid JSON".to_owned())?;
+    let serialized =
+        serde_json::to_vec(value).map_err(|_| "value must be valid JSON".to_owned())?;
     if serialized.len() > maximum {
         return Err(format!("JSON value exceeds {maximum} bytes"));
     }
@@ -694,7 +705,8 @@ fn validate_json_parse(
         return Err(format!("JSON text exceeds {JSON_TOOL_MAX_BYTES} bytes"));
     }
     let mut de = serde_json::Deserializer::from_str(text);
-    let parsed = Value::deserialize(&mut de).map_err(|_| "value must contain valid JSON".to_owned())?;
+    let parsed =
+        Value::deserialize(&mut de).map_err(|_| "value must contain valid JSON".to_owned())?;
     if de.end().is_err() {
         return Err("value must contain exactly one JSON document".to_owned());
     }
@@ -777,7 +789,8 @@ fn validate_json_set(
     if let Some(raw) = source_raw
         && !source_def
     {
-        validate_bounded_json_value(raw, JSON_TOOL_MAX_BYTES).map_err(|e| format!("source: {e}"))?;
+        validate_bounded_json_value(raw, JSON_TOOL_MAX_BYTES)
+            .map_err(|e| format!("source: {e}"))?;
     }
     let value_raw = input.get("value");
     let value_def = is_deferred_whole_template(value_raw, options);
@@ -986,7 +999,9 @@ fn parse_csv_rows_strict(input: &str, delimiter: u8) -> Result<Vec<Vec<String>>,
 
 fn validate_csv_header(header: &[String]) -> Result<(), String> {
     if header.is_empty() || header.len() > CSV_MAX_COLUMNS {
-        return Err(format!("CSV header must contain 1..{CSV_MAX_COLUMNS} columns"));
+        return Err(format!(
+            "CSV header must contain 1..{CSV_MAX_COLUMNS} columns"
+        ));
     }
     let mut seen = HashSet::with_capacity(header.len());
     for name in header {
@@ -1022,7 +1037,9 @@ fn validate_parsed_csv_rows(
     }
     let width = rows[0].len();
     if width == 0 || width > CSV_MAX_COLUMNS {
-        return Err(format!("CSV rows must contain 1..{CSV_MAX_COLUMNS} columns"));
+        return Err(format!(
+            "CSV rows must contain 1..{CSV_MAX_COLUMNS} columns"
+        ));
     }
     for (idx, row) in rows.iter().enumerate() {
         if row.len() != width {
@@ -1104,9 +1121,8 @@ fn normalize_csv_rows(raw: &Value) -> Result<(&[Value], &'static str), String> {
     if rows.len() > CSV_MAX_ROWS {
         return Err(format!("rows must contain at most {CSV_MAX_ROWS} entries"));
     }
-    let serialized = serde_json::to_vec(raw).map_err(|_| {
-        format!("rows exceed the {CSV_BUFFERED_MAX_BYTES} byte bound")
-    })?;
+    let serialized = serde_json::to_vec(raw)
+        .map_err(|_| format!("rows exceed the {CSV_BUFFERED_MAX_BYTES} byte bound"))?;
     if serialized.len() > CSV_BUFFERED_MAX_BYTES {
         return Err(format!(
             "rows exceed the {CSV_BUFFERED_MAX_BYTES} byte bound"
@@ -1248,9 +1264,7 @@ fn validate_csv_filter(
             .map_err(|e| format!("where: {e}"))?;
         for (k, v) in where_obj {
             if k.is_empty() || k.chars().count() > CSV_MAX_HEADER_RUNES || !validate_csv_cell(v) {
-                return Err(
-                    "where must use bounded column names and JSON scalar values".to_owned(),
-                );
+                return Err("where must use bounded column names and JSON scalar values".to_owned());
             }
         }
     }
@@ -1267,7 +1281,10 @@ fn validate_csv_fetch(
         return Err("url must be a non-empty string".to_owned());
     }
     let mut http_cfg = Map::new();
-    http_cfg.insert("url".to_owned(), Value::String("https://example.invalid".to_owned()));
+    http_cfg.insert(
+        "url".to_owned(),
+        Value::String("https://example.invalid".to_owned()),
+    );
     for (src, dst) in [
         ("url", "url"),
         ("headers", "headers"),
@@ -1279,8 +1296,7 @@ fn validate_csv_fetch(
             http_cfg.insert(dst.to_owned(), v.clone());
         }
     }
-    resolve_http_node_config(&http_cfg, options.allow_whole_templates)
-        .map_err(|e| e.message)?;
+    resolve_http_node_config(&http_cfg, options.allow_whole_templates).map_err(|e| e.message)?;
 
     for (field, min_v, max_v) in [
         ("sampleRows", 1_i64, 500_i64),
@@ -1312,7 +1328,8 @@ fn validate_csv_fetch(
         if filter.len() > 100 {
             return Err("filter supports at most 100 entries".to_owned());
         }
-        let encoded = serde_json::to_vec(filter).map_err(|_| "filter exceeds 65536 bytes".to_owned())?;
+        let encoded =
+            serde_json::to_vec(filter).map_err(|_| "filter exceeds 65536 bytes".to_owned())?;
         if encoded.len() > 64 << 10 {
             return Err("filter exceeds 65536 bytes".to_owned());
         }
@@ -1338,13 +1355,17 @@ fn validate_http_request_tool(
 ) -> Result<(), String> {
     let mut cfg = input.clone();
     if !cfg.contains_key("url") {
-        cfg.insert("url".to_owned(), Value::String("https://example.invalid".to_owned()));
+        cfg.insert(
+            "url".to_owned(),
+            Value::String("https://example.invalid".to_owned()),
+        );
     }
     resolve_http_node_config(&cfg, options.allow_whole_templates).map_err(|e| e.message)?;
     if let Some(raw) = input.get("body")
         && !is_deferred_whole_template(Some(raw), options)
     {
-        let encoded = serde_json::to_vec(raw).map_err(|_| "http.body must be valid JSON".to_owned())?;
+        let encoded =
+            serde_json::to_vec(raw).map_err(|_| "http.body must be valid JSON".to_owned())?;
         if encoded.len() > HTTP_MAX_REQUEST_BODY_BYTES {
             return Err(format!(
                 "http.body exceeds {HTTP_MAX_REQUEST_BODY_BYTES} bytes"
@@ -1539,7 +1560,9 @@ fn validate_slack_input(
         }
         blocks_pot = !blocks.is_empty();
     }
-    if !text_pot && !blocks_pot && (options.require_all || text_raw.is_some() || blocks_raw.is_some())
+    if !text_pot
+        && !blocks_pot
+        && (options.require_all || text_raw.is_some() || blocks_raw.is_some())
     {
         return Err("text or non-empty blocks is required".to_owned());
     }
@@ -1602,7 +1625,9 @@ fn validate_github_pos_int(
         return Ok(());
     }
     if bounded_whole_number(raw, 1, max_val).is_none() {
-        return Err(format!("{field} must be an integer between 1 and {max_val}"));
+        return Err(format!(
+            "{field} must be an integer between 1 and {max_val}"
+        ));
     }
     Ok(())
 }
@@ -1818,11 +1843,7 @@ fn validate_webhook_input(
         && !is_deferred_whole_template(Some(raw), options)
     {
         let val = raw.as_str().unwrap_or("");
-        if val.is_empty()
-            || val != val.trim()
-            || val.len() > 60
-            || !valid_http_header_name(val)
-        {
+        if val.is_empty() || val != val.trim() || val.len() > 60 || !valid_http_header_name(val) {
             return Err("signatureHeader must be a valid 1..60 byte HTTP header name".to_owned());
         }
         sig_name = val.to_ascii_lowercase();
@@ -2116,7 +2137,7 @@ fn validate_sheet_input(
                 Value::Array(cells) => {
                     if cells.len() > hdr.len() {
                         return Err(
-                            "sheet.append row has more cells than the sheet has columns".to_owned(),
+                            "sheet.append row has more cells than the sheet has columns".to_owned()
                         );
                     }
                 }
@@ -2530,11 +2551,7 @@ fn validate_pagerduty_policy(
         return Err("serviceIds must be a bounded list of unique supported identifiers".to_owned());
     }
     if let Some(raw) = input.get("urgencies")
-        && !validate_pagerduty_string_list(
-            raw,
-            options,
-            Some(&|v| matches!(v, "high" | "low")),
-        )
+        && !validate_pagerduty_string_list(raw, options, Some(&|v| matches!(v, "high" | "low")))
     {
         return Err("urgencies must be a bounded list of unique supported identifiers".to_owned());
     }
@@ -2554,7 +2571,8 @@ fn validate_pagerduty_policy(
         )
     {
         return Err(
-            "actionableEventTypes must be a bounded list of unique supported identifiers".to_owned(),
+            "actionableEventTypes must be a bounded list of unique supported identifiers"
+                .to_owned(),
         );
     }
 
@@ -2564,8 +2582,8 @@ fn validate_pagerduty_policy(
             && !is_deferred_whole_template(Some(raw), options)
         {
             let v = raw.as_str().unwrap_or("");
-            let parsed = DateTime::parse_from_rfc3339(v)
-                .map_err(|_| format!("{field} must be RFC3339"))?;
+            let parsed =
+                DateTime::parse_from_rfc3339(v).map_err(|_| format!("{field} must be RFC3339"))?;
             times.insert(field, parsed.with_timezone(&Utc));
         }
     }
@@ -2590,10 +2608,14 @@ fn validate_pagerduty_policy(
         && !is_deferred_whole_template(Some(ur), options)
     {
         let from = DateTime::parse_from_rfc3339(fr.as_str().unwrap_or(""))
-            .map_err(|_| "activeFrom and activeUntil must form an increasing RFC3339 interval".to_owned())?
+            .map_err(|_| {
+                "activeFrom and activeUntil must form an increasing RFC3339 interval".to_owned()
+            })?
             .with_timezone(&Utc);
         let until = DateTime::parse_from_rfc3339(ur.as_str().unwrap_or(""))
-            .map_err(|_| "activeFrom and activeUntil must form an increasing RFC3339 interval".to_owned())?
+            .map_err(|_| {
+                "activeFrom and activeUntil must form an increasing RFC3339 interval".to_owned()
+            })?
             .with_timezone(&Utc);
         if until <= from {
             return Err(
@@ -2669,8 +2691,9 @@ static DB_CTE_WRITE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(insert|update|delete|merge)\b").expect("valid cte"));
 static DB_PLACEHOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$(\d+)").expect("valid placeholder"));
-static DB_QUOTED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"'(?:[^']|'')*'|"(?:[^"]|"")*"|['"]|\$(?:\D|$)"#).expect("valid quoted"));
+static DB_QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"'(?:[^']|'')*'|"(?:[^"]|"")*"|['"]|\$(?:\D|$)"#).expect("valid quoted")
+});
 static DB_VALUE_WORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^'(create|alter|drop|truncate|grant|revoke|copy|listen|notify|call|do|execute|prepare|deallocate|reset|show|savepoint|release)'$")
         .expect("valid value word")
@@ -2679,8 +2702,9 @@ static DB_CODE_WORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bdo[\s\x{0b}]+(?:nothing|update)\b|\b(create|alter|drop|truncate|grant|revoke|copy|listen|notify|vacuum|analyze|call|do|execute|prepare|deallocate|reset|show|begin|commit|rollback|savepoint|release)\b")
         .expect("valid code word")
 });
-static DB_COLUMN_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:call|release)[\s\x{0b}]*(?:[^\s\x{0b}(]|$)").expect("valid col word"));
+static DB_COLUMN_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:call|release)[\s\x{0b}]*(?:[^\s\x{0b}(]|$)").expect("valid col word")
+});
 static DB_STEP: LazyLock<Regex> = LazyLock::new(|| {
     let db_name = r#"[\w$"']+(?:[\s\x{0b}]*\.[\s\x{0b}]*[\w$"']+)*"#;
     let pat = r#"(?i)^(?:insert[\s\x{0b}]+into|with(?:[\s\x{0b}]+recursive)?)[\s\x{0b}]+DBNAME|\bon[\s\x{0b}]+conflict[\s\x{0b}]*\([^()']*\)[\s\x{0b}]*do\b|[\w"][\s\x{0b}]*[-+*/%][\s\x{0b}]*\d|(?:\bselect|[.,(])[\s\x{0b}]*\*([^\w\s\x{0b}$.,()'"]?)|(["']{2}[\s\x{0b}]+["']{2}|\)[\s\x{0b}]*\.)|\b\w+[\s\x{0b}]*\([\s\x{0b}]*\*?[\s\x{0b}]*\)|(DBNAME[\s\x{0b}]*\(|[^\w\s\x{0b}$.,()'"]+)"#
@@ -3015,7 +3039,10 @@ mod tests {
         let bad_type = json!({"value": 42}).as_object().unwrap().clone();
         assert!(validate_tool_input_partial("text.uppercase", &bad_type).is_err());
 
-        let ok_http = json!({"url": "https://example.com"}).as_object().unwrap().clone();
+        let ok_http = json!({"url": "https://example.com"})
+            .as_object()
+            .unwrap()
+            .clone();
         assert!(validate_tool_input_strict("http.request", &ok_http).is_ok());
 
         let bad_http = json!({"url": "https://example.com", "maxRedirects": 21})
@@ -3024,11 +3051,10 @@ mod tests {
             .clone();
         assert!(validate_tool_input_strict("http.request", &bad_http).is_err());
 
-        let templated_pick =
-            json!({"path": "id", "source": "{{context.load.output.payload}}"})
-                .as_object()
-                .unwrap()
-                .clone();
+        let templated_pick = json!({"path": "id", "source": "{{context.load.output.payload}}"})
+            .as_object()
+            .unwrap()
+            .clone();
         assert!(validate_tool_input_strict("json.pick", &templated_pick).is_ok());
     }
 

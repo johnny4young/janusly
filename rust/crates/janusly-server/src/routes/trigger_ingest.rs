@@ -2,44 +2,44 @@ use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, SecondsFormat, Utc};
 use janusly_core::rbac::{Mode, Role, Source};
 use janusly_core::trigger_ingest::{
-    evaluate_trigger_dedupe_key, event_matches_allowed, inbound_webhook_dedupe_key,
-    inbound_webhook_trigger_event_id, pagerduty_trigger_event_id,
-    parse_pagerduty_routing_event_id, parse_pagerduty_webhook_body, precheck_pagerduty_signature,
-    resolve_trigger_dedupe_config, resolve_trigger_rate_limit_per_min,
-    resolve_webhook_allowed_events, resolve_webhook_endpoint_key, resolve_webhook_provider,
-    resource_dedupe_hash, truncate_utf8_bytes, validate_email_received_config,
-    validate_file_dropped_config, validate_mcp_server_event_config,
-    validate_pagerduty_incident_config, validate_webhook_received_config,
-    verify_pagerduty_signature, WebhookProviderKind, TRIGGER_DEDUPE_RESOLVED_KEY_MAX_BYTES,
+    TRIGGER_DEDUPE_RESOLVED_KEY_MAX_BYTES, WebhookProviderKind, evaluate_trigger_dedupe_key,
+    event_matches_allowed, inbound_webhook_dedupe_key, inbound_webhook_trigger_event_id,
+    pagerduty_trigger_event_id, parse_pagerduty_routing_event_id, parse_pagerduty_webhook_body,
+    precheck_pagerduty_signature, resolve_trigger_dedupe_config,
+    resolve_trigger_rate_limit_per_min, resolve_webhook_allowed_events,
+    resolve_webhook_endpoint_key, resolve_webhook_provider, resource_dedupe_hash,
+    truncate_utf8_bytes, validate_email_received_config, validate_file_dropped_config,
+    validate_mcp_server_event_config, validate_pagerduty_incident_config,
+    validate_webhook_received_config, verify_pagerduty_signature,
 };
 use janusly_core::wire::{format_millis_utc, format_rfc3339_nano};
-use janusly_core::workflow::{parse_workflow, Workflow};
+use janusly_core::workflow::{Workflow, parse_workflow};
 use janusly_core::workflow_validate::validate_workflow_stored;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::run_lifecycle as db_rl;
 use janusly_db::trigger_ingest::{self as db_ti, TriggerEventRow};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
 use crate::ratelimit::{RateLimitOptions, TriggerRateLimitError};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::authenticate_and_gate;
 use crate::routes::credentials::resolve_credential_secret_ref_checked;
 use crate::run_engine::{
-    resolve_workflow_rollout_assignment, start_run, RawStartError, RawStartInput,
+    RawStartError, RawStartInput, resolve_workflow_rollout_assignment, start_run,
 };
 use crate::{AppState, RequestId};
 
@@ -84,7 +84,10 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) async fn read_raw_body_bounded(body: Body, max_bytes: usize) -> Result<Vec<u8>, OpResult> {
+pub(crate) async fn read_raw_body_bounded(
+    body: Body,
+    max_bytes: usize,
+) -> Result<Vec<u8>, OpResult> {
     match to_bytes(body, max_bytes).await {
         Ok(b) => Ok(b.to_vec()),
         Err(_) => Err(OpResult::error(
@@ -137,7 +140,11 @@ where
     }
 }
 
-fn match_webhook_node(wf: &Workflow, endpoint_key: &str, no_match: OpResult) -> Result<String, OpResult> {
+fn match_webhook_node(
+    wf: &Workflow,
+    endpoint_key: &str,
+    no_match: OpResult,
+) -> Result<String, OpResult> {
     let mut matched = Vec::new();
     for node in &wf.nodes {
         if node.node_type != "webhook_received" {
@@ -238,12 +245,12 @@ where
     M: Fn(&Workflow, OpResult) -> Result<String, OpResult>,
     A: Fn(&Workflow, &str) -> Option<OpResult>,
 {
-    let owner_state = match db_ti::get_workflow_ingest_state(pool, req.org_id, req.workflow_id).await
-    {
-        Ok(Some(row)) if row.deleted_at.is_none() => row,
-        Ok(_) => return req.no_match,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let owner_state =
+        match db_ti::get_workflow_ingest_state(pool, req.org_id, req.workflow_id).await {
+            Ok(Some(row)) if row.deleted_at.is_none() => row,
+            Ok(_) => return req.no_match,
+            Err(_) => return OpResult::internal_error(),
+        };
 
     let mut trigger_event_id = if req.event_id.is_empty() {
         Uuid::new_v4().to_string()
@@ -344,13 +351,12 @@ where
     }
 
     if !existing_found {
-        let version = match db_rl::get_latest_workflow_version_dag(pool, req.org_id, req.workflow_id)
-            .await
-        {
-            Ok(Some(v)) => v,
-            Ok(None) => return req.no_match,
-            Err(_) => return OpResult::internal_error(),
-        };
+        let version =
+            match db_rl::get_latest_workflow_version_dag(pool, req.org_id, req.workflow_id).await {
+                Ok(Some(v)) => v,
+                Ok(None) => return req.no_match,
+                Err(_) => return OpResult::internal_error(),
+            };
         let Ok(mut wf) = parse_workflow(version.dag_json.0.get().as_bytes()) else {
             return OpResult::error(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -432,7 +438,13 @@ where
         };
 
         if created == 0 && !req.dedupe_key.is_empty() {
-            let existing = match db_ti::find_trigger_event_by_dedupe(pool, req.org_id, &req.dedupe_key).await {
+            let existing = match db_ti::find_trigger_event_by_dedupe(
+                pool,
+                req.org_id,
+                &req.dedupe_key,
+            )
+            .await
+            {
                 Ok(Some(row)) => row,
                 _ => return OpResult::internal_error(),
             };
@@ -1207,10 +1219,12 @@ fn local_put_object(root: &FsPath, safe_key: &str, bytes: &[u8]) -> bool {
     for seg in safe_key.split('/') {
         rel.push(seg);
     }
-    if rel
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
+    if rel.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
         return false;
     }
     let dest = abs_root.join(rel);
@@ -1300,7 +1314,8 @@ async fn offload_email_attachments(
         if safe_name.trim_matches(['_', '.']).is_empty() {
             safe_name = "attachment".to_owned();
         }
-        let object_key = format!("orgs/{org_id}/email/{event_id}/{delivery_id}/{index}-{safe_name}");
+        let object_key =
+            format!("orgs/{org_id}/email/{event_id}/{delivery_id}/{index}-{safe_name}");
 
         if let Some(ref root) = local_root {
             let location = prepare_local_store_location(root).map_err(|_| "store_location")?;
@@ -1573,7 +1588,9 @@ async fn email_ingest_core(
                 None,
             ),
         },
-        move |wf, no_match| match_trigger_node_by_id(wf, &expected_node_id, "email_received", no_match),
+        move |wf, no_match| {
+            match_trigger_node_by_id(wf, &expected_node_id, "email_received", no_match)
+        },
         |_, _| None,
     )
     .await
@@ -1779,7 +1796,9 @@ async fn file_ingest_core(
                 None,
             ),
         },
-        move |wf, no_match| match_trigger_node_by_id(wf, &expected_node_id, "file_dropped", no_match),
+        move |wf, no_match| {
+            match_trigger_node_by_id(wf, &expected_node_id, "file_dropped", no_match)
+        },
         |_, _| None,
     )
     .await
@@ -1996,9 +2015,21 @@ fn log_webhook_rejection(provider: &str, workflow_id: &str, node_id: &str, reaso
         reason,
         "unknown_provider" | "precheck_failed" | "body_read_failed"
     ) {
-        tracing::debug!(provider = p, workflowId = w, nodeId = n, reason, "inbound webhook rejected");
+        tracing::debug!(
+            provider = p,
+            workflowId = w,
+            nodeId = n,
+            reason,
+            "inbound webhook rejected"
+        );
     } else {
-        tracing::warn!(provider = p, workflowId = w, nodeId = n, reason, "inbound webhook rejected");
+        tracing::warn!(
+            provider = p,
+            workflowId = w,
+            nodeId = n,
+            reason,
+            "inbound webhook rejected"
+        );
     }
 }
 
@@ -2329,8 +2360,7 @@ pub async fn inbound_webhook_callback(
             Ok(expected_node_id.clone())
         },
         move |wf, matched_node_id| {
-            let (_, allowed) =
-                inbound_webhook_node_config(wf, matched_node_id, adapter.name())?;
+            let (_, allowed) = inbound_webhook_node_config(wf, matched_node_id, adapter.name())?;
             let ignored = if allowed.is_empty() {
                 adapter.ignored_by_default(&ev_type)
             } else {
@@ -2530,11 +2560,21 @@ pub async fn pagerduty_callback(
                 captured_credential
             }
             Ok(Some(_)) => {
-                log_webhook_rejection("pagerduty", &workflow_id, &node_id, "captured_invalid_signature");
+                log_webhook_rejection(
+                    "pagerduty",
+                    &workflow_id,
+                    &node_id,
+                    "captured_invalid_signature",
+                );
                 return write_unversioned(rejected);
             }
             Ok(None) => {
-                log_webhook_rejection("pagerduty", &workflow_id, &node_id, "captured_credential_unavailable");
+                log_webhook_rejection(
+                    "pagerduty",
+                    &workflow_id,
+                    &node_id,
+                    "captured_credential_unavailable",
+                );
                 return write_unversioned(rejected);
             }
             Err(_) => return write_unversioned(OpResult::internal_error()),

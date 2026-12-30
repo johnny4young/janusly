@@ -1,23 +1,23 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration as ChronoDuration, Utc};
 use janusly_core::rbac::{Mode, Role, Source};
 use janusly_core::trigger_ingest::{
-    is_slack_recovery_action, parse_slack_interaction_payload, slack_receipt_id,
-    slack_required_permission, verify_slack_signature, SlackInteraction,
     SLACK_ACTION_AGENT_GATE_APPROVE, SLACK_ACTION_AGENT_GATE_DENY,
     SLACK_ACTION_NODE_APPROVAL_APPROVE, SLACK_ACTION_NODE_APPROVAL_REJECT,
     SLACK_ACTION_PUBLISH_APPROVE, SLACK_ACTION_PUBLISH_REJECT, SLACK_ACTION_RECOVERY_ACKNOWLEDGE,
     SLACK_ACTION_RECOVERY_OPEN, SLACK_ACTION_TOOL_APPROVAL_APPROVE,
-    SLACK_ACTION_TOOL_APPROVAL_DENY,
+    SLACK_ACTION_TOOL_APPROVAL_DENY, SlackInteraction, is_slack_recovery_action,
+    parse_slack_interaction_payload, slack_receipt_id, slack_required_permission,
+    verify_slack_signature,
 };
 use janusly_core::wire::format_rfc3339_nano_local;
 use janusly_db::auth as db_auth;
-use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::run_lifecycle as db_rl;
 use janusly_db::runs as db_runs;
 use janusly_db::slack_interactions::{
@@ -27,19 +27,19 @@ use janusly_db::slack_interactions::{
 use janusly_db::trigger_ingest as db_ti;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::agent_sessions::decide_gate_by_actor;
 use crate::routes::authenticate_and_gate;
 use crate::routes::credentials::{has_credential_secret_ref, resolve_credential_secret_ref};
 use crate::routes::publish_requests::decide_publish_request_by_actor;
 use crate::routes::trigger_ingest::read_raw_body_bounded;
 use crate::run_engine::{
-    cancel_waiting_approval, decide_tool_approval, resume_run_as, CancelWaitingApprovalError,
-    ResumeRunError, ToolApprovalError, TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED,
+    CancelWaitingApprovalError, ResumeRunError, TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED,
+    ToolApprovalError, cancel_waiting_approval, decide_tool_approval, resume_run_as,
 };
 use crate::{AppState, RequestId};
 
@@ -222,12 +222,21 @@ async fn parse_body(
     .ok()
     .flatten();
     let Some(cred) = cred else {
-        return Err(invalid_request("signing credential not found or unresolvable"));
+        return Err(invalid_request(
+            "signing credential not found or unresolvable",
+        ));
     };
-    if !has_credential_secret_ref(pool, state.master_keys.as_ref(), &ctx.org_id, &cred.secret_ref)
-        .await
+    if !has_credential_secret_ref(
+        pool,
+        state.master_keys.as_ref(),
+        &ctx.org_id,
+        &cred.secret_ref,
+    )
+    .await
     {
-        return Err(invalid_request("signing credential not found or unresolvable"));
+        return Err(invalid_request(
+            "signing credential not found or unresolvable",
+        ));
     }
 
     let mappings_json = match parsed.user_mappings {
@@ -459,10 +468,11 @@ pub async fn slack_callback(
         return write_unversioned(OpResult::internal_error());
     };
     let pool = resolver.pool();
-    let connection = match db_ti::get_slack_interaction_connection_for_callback(pool, &connection_id).await {
-        Ok(Some(row)) if row.enabled => row,
-        _ => return write_unversioned(not_found()),
-    };
+    let connection =
+        match db_ti::get_slack_interaction_connection_for_callback(pool, &connection_id).await {
+            Ok(Some(row)) if row.enabled => row,
+            _ => return write_unversioned(not_found()),
+        };
 
     let mut secret = String::new();
     if let Ok(Some(cred)) = db_slack::get_credential_by_name_and_kind(
@@ -683,18 +693,21 @@ pub async fn slack_callback(
         return write_unversioned(OpResult::ok(&json!({ "ok": true, "duplicate": true })));
     }
 
-    let item = match db_ti::get_recovery_item_by_id_tx(&mut tx, &connection.org_id, &interaction.value).await {
-        Ok(Some(row)) => row,
-        Ok(None) => {
-            return write_unversioned(OpResult::error(
-                StatusCode::NOT_FOUND,
-                "recovery_item_not_found",
-                "recovery item not found",
-                None,
-            ));
-        }
-        Err(_) => return write_unversioned(OpResult::internal_error()),
-    };
+    let item =
+        match db_ti::get_recovery_item_by_id_tx(&mut tx, &connection.org_id, &interaction.value)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                return write_unversioned(OpResult::error(
+                    StatusCode::NOT_FOUND,
+                    "recovery_item_not_found",
+                    "recovery item not found",
+                    None,
+                ));
+            }
+            Err(_) => return write_unversioned(OpResult::internal_error()),
+        };
 
     let (action_kind, audit_name, to_status, from_statuses): (&str, &str, &str, Vec<&str>) =
         if interaction.action_id == SLACK_ACTION_RECOVERY_ACKNOWLEDGE {
@@ -862,9 +875,14 @@ async fn handle_slack_decision_action(
     };
 
     if result.status == StatusCode::CONFLICT
-        && db_ti::has_slack_interaction_receipt(pool, receipt_id, &connection.org_id, &connection.id)
-            .await
-            .unwrap_or(false)
+        && db_ti::has_slack_interaction_receipt(
+            pool,
+            receipt_id,
+            &connection.org_id,
+            &connection.id,
+        )
+        .await
+        .unwrap_or(false)
     {
         return OpResult::ok(&json!({ "ok": true, "duplicate": true }));
     }
@@ -873,8 +891,8 @@ async fn handle_slack_decision_action(
     }
 
     let cutoff = Utc::now() - ChronoDuration::hours(SLACK_RECEIPT_TTL_HOURS);
-    let _ = db_ti::purge_expired_slack_receipts(pool, &connection.org_id, &connection.id, cutoff)
-        .await;
+    let _ =
+        db_ti::purge_expired_slack_receipts(pool, &connection.org_id, &connection.id, cutoff).await;
     let _ = db_ti::insert_slack_interaction_receipt(
         pool,
         receipt_id,
@@ -1010,7 +1028,12 @@ async fn slack_decide_node_approval(
         Ok(Some(r)) => r,
         Ok(None) => {
             return (
-                OpResult::error(StatusCode::NOT_FOUND, "run_not_found", "Run not found", None),
+                OpResult::error(
+                    StatusCode::NOT_FOUND,
+                    "run_not_found",
+                    "Run not found",
+                    None,
+                ),
                 "",
             );
         }
@@ -1120,7 +1143,8 @@ async fn slack_decide_node_approval(
         }
     } else {
         let reason_val = json!("Rejected via Slack");
-        match cancel_waiting_approval(pool, &run.id, node_id, &actor.user_id, Some(&reason_val)).await
+        match cancel_waiting_approval(pool, &run.id, node_id, &actor.user_id, Some(&reason_val))
+            .await
         {
             Ok(()) => {
                 let mut meta = Map::new();
@@ -1148,17 +1172,17 @@ async fn slack_decide_node_approval(
                     "Janusly rejected the workflow approval and cancelled the run.",
                 )
             }
-            Err(CancelWaitingApprovalError::Conflict | CancelWaitingApprovalError::AlreadyTerminal) => {
-                (
-                    OpResult::error(
-                        StatusCode::CONFLICT,
-                        "approval_not_waiting",
-                        "Approval node is no longer waiting",
-                        None,
-                    ),
-                    "",
-                )
-            }
+            Err(
+                CancelWaitingApprovalError::Conflict | CancelWaitingApprovalError::AlreadyTerminal,
+            ) => (
+                OpResult::error(
+                    StatusCode::CONFLICT,
+                    "approval_not_waiting",
+                    "Approval node is no longer waiting",
+                    None,
+                ),
+                "",
+            ),
             Err(CancelWaitingApprovalError::NodeNotFound) => (
                 OpResult::error(
                     StatusCode::NOT_FOUND,

@@ -4,30 +4,29 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::ai::{
-    ai_safe_data_json, ai_safe_operator_text, default_memory_retention_days, one_line,
-    REDACTED_PLACEHOLDER,
+    REDACTED_PLACEHOLDER, ai_safe_data_json, ai_safe_operator_text, default_memory_retention_days,
+    one_line,
 };
 use crate::authoring_pagerduty::{
-    compile_pagerduty_workflow, is_canonical_pagerduty_workflow, is_pagerduty_workflow_prompt,
-    pagerduty_requirement_text, unique_pagerduty_email, unique_pagerduty_user_id,
-    valid_pagerduty_date_range, valid_pagerduty_duration, valid_pagerduty_timezone,
-    valid_pagerduty_working_hours, PAGERDUTY_DATE_RANGE_RE, PAGERDUTY_DURATION_RE,
-    PAGERDUTY_WEEK_RE,
+    PAGERDUTY_DATE_RANGE_RE, PAGERDUTY_DURATION_RE, PAGERDUTY_WEEK_RE, compile_pagerduty_workflow,
+    is_canonical_pagerduty_workflow, is_pagerduty_workflow_prompt, pagerduty_requirement_text,
+    unique_pagerduty_email, unique_pagerduty_user_id, valid_pagerduty_date_range,
+    valid_pagerduty_duration, valid_pagerduty_timezone, valid_pagerduty_working_hours,
 };
 use crate::evidence::scrub_guidance_secrets;
 use crate::grammar::is_sensitive_key;
 use crate::orgconfig::{get_definition, normalize as normalize_org_config};
 use crate::tools::{
-    builtin_catalog_entries, AuthoringCatalog, CatalogEntry, ExposedMcpInputField,
-    CATALOG_SCHEMA_VERSION,
+    AuthoringCatalog, CATALOG_SCHEMA_VERSION, CatalogEntry, ExposedMcpInputField,
+    builtin_catalog_entries,
 };
 use crate::workflow::{
-    credential_names_from_value, parse_workflow, resolve_schedule_config, step_target, DomainIssue,
-    Edge, Node, Workflow, CODE_INVALID_CONTRACT,
+    CODE_INVALID_CONTRACT, DomainIssue, Edge, Node, Workflow, credential_names_from_value,
+    parse_workflow, resolve_schedule_config, step_target,
 };
 use crate::workflow_validate::{
     is_executable_node_type, validate_wait_until_config, validate_workflow, validate_workflow_draft,
@@ -86,11 +85,7 @@ pub struct BriefCompilation {
 }
 
 pub fn choose<'a>(spanish: bool, es: &'a str, en: &'a str) -> &'a str {
-    if spanish {
-        es
-    } else {
-        en
-    }
+    if spanish { es } else { en }
 }
 
 fn contains_any_fold(value: &str, candidates: &[&str]) -> bool {
@@ -411,7 +406,9 @@ fn infer_effects(prompt: &str) -> Vec<String> {
 pub fn compile_brief(request: &CompileBriefRequest) -> Result<BriefCompilation, String> {
     let prompt = request.prompt.trim();
     if prompt.chars().count() > MAX_BRIEF_PROMPT_CHARS {
-        return Err(format!("prompt exceeds {MAX_BRIEF_PROMPT_CHARS} characters"));
+        return Err(format!(
+            "prompt exceeds {MAX_BRIEF_PROMPT_CHARS} characters"
+        ));
     }
     let structured_trigger_provided = !request.brief.trigger.trim().is_empty();
     let structured_effects_provided = request.structured_effects_provided;
@@ -725,10 +722,7 @@ pub fn deterministic_workflow(
         ],
     ) {
         r#"{"dslVersion":"1.0","id":"incident-triage","name":"Incident triage → GitHub + Slack","nodes":[{"id":"trigger","type":"webhook","config":{}},{"id":"summarize","type":"ai","config":{"prompt":"You are an SRE assistant. Given this incident payload, write a 2-3 sentence summary suitable for a GitHub issue body. Payload: {{context.trigger.output}}"}},{"id":"github_issue","type":"tool","config":{"tool":"github.create_issue","resultPolicy":"require_ok","input":{"credential":"bot-github","owner":"janusly","repo":"incidents","title":"Incident: {{context.trigger.output.alertName}}","body":"{{context.summarize.output.response}}","labels":["incident","auto-triaged"]}}},{"id":"slack_notify","type":"tool","config":{"tool":"slack.post","resultPolicy":"require_ok","input":{"credential":"incidents-slack","text":"New incident: {{context.trigger.output.alertName}} — tracked at {{context.github_issue.output.result.url}}"}}}],"edges":[{"from":"trigger","to":"summarize"},{"from":"summarize","to":"github_issue"},{"from":"github_issue","to":"slack_notify"}]}"#
-    } else if contains_any_fold(
-        prompt,
-        &["approval", "approve", "aprob", "human", "risk"],
-    ) {
+    } else if contains_any_fold(prompt, &["approval", "approve", "aprob", "human", "risk"]) {
         r#"{"dslVersion":"1.0","id":"approval-gate","name":"Human Approval Gate","nodes":[{"id":"start","type":"noop","config":{}},{"id":"approval","type":"approval","config":{"message":"Approve to continue."}},{"id":"done","type":"noop","config":{}}],"edges":[{"from":"start","to":"approval"},{"from":"approval","to":"done"}]}"#
     } else if contains_any_fold(
         prompt,
@@ -908,7 +902,9 @@ pub fn capability_prompt_block(catalog: &AuthoringCatalog) -> String {
             callable_mcp.pop();
             *omitted.entry("mcpTools").or_default() += 1;
         } else {
-            return format!("Tenant capability catalog DATA omitted because its safe projection exceeded {MAX_CAPABILITY_PROMPT_BYTES} bytes. Do not emit external capability identifiers; return an explicitly incomplete proposal.");
+            return format!(
+                "Tenant capability catalog DATA omitted because its safe projection exceeded {MAX_CAPABILITY_PROMPT_BYTES} bytes. Do not emit external capability identifiers; return an explicitly incomplete proposal."
+            );
         }
         block = match render(
             &builtin_tools,
@@ -926,8 +922,7 @@ pub fn capability_prompt_block(catalog: &AuthoringCatalog) -> String {
 
 /* ----------------------- Generate System Prompt --------------------------- */
 
-const GENERATE_PROMPT_TEMPLATE: &str =
-    include_str!("../../../../assets/ai_generate_prompt.txt");
+const GENERATE_PROMPT_TEMPLATE: &str = include_str!("../../../../assets/ai_generate_prompt.txt");
 const MAX_ADVERTISED_TOOLS: usize = 64;
 
 pub static GENERATE_SYSTEM_PROMPT: LazyLock<String> = LazyLock::new(|| {
@@ -1060,10 +1055,7 @@ fn consumes_human_decision(node_type: &str) -> bool {
 }
 
 fn trimmed_str(val: Option<&Value>) -> String {
-    val.and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_owned()
+    val.and_then(Value::as_str).unwrap_or("").trim().to_owned()
 }
 
 fn configured_input_field(input: Option<&Map<String, Value>>, field: &str) -> bool {
@@ -1114,7 +1106,13 @@ fn bounded_alternatives(mut values: Vec<String>) -> Vec<String> {
 }
 
 fn sorted_builtin_names(catalog: &AuthoringCatalog) -> Vec<String> {
-    bounded_alternatives(catalog.builtin_tools.iter().map(|e| e.name.clone()).collect())
+    bounded_alternatives(
+        catalog
+            .builtin_tools
+            .iter()
+            .map(|e| e.name.clone())
+            .collect(),
+    )
 }
 
 fn sorted_mcp_names(catalog: &AuthoringCatalog) -> Vec<String> {
@@ -1158,7 +1156,9 @@ fn available_subworkflow_ids(catalog: &AuthoringCatalog, current_id: &str) -> Ve
     )
 }
 
-fn agent_configured_tool(config: &Map<String, Value>) -> Result<(String, Option<Map<String, Value>>), ()> {
+fn agent_configured_tool(
+    config: &Map<String, Value>,
+) -> Result<(String, Option<Map<String, Value>>), ()> {
     let Some(raw_tool) = config.get("tool") else {
         return Ok((String::new(), None));
     };
@@ -1180,7 +1180,11 @@ fn agent_configured_tool(config: &Map<String, Value>) -> Result<(String, Option<
     Ok((trimmed.to_owned(), input))
 }
 
-fn agent_tool_write_side(entry: &CatalogEntry, name: &str, input: Option<&Map<String, Value>>) -> bool {
+fn agent_tool_write_side(
+    entry: &CatalogEntry,
+    name: &str,
+    input: Option<&Map<String, Value>>,
+) -> bool {
     if !entry.write_side {
         return false;
     }
@@ -1565,9 +1569,12 @@ pub fn bind_workflow(catalog: &AuthoringCatalog, workflow: Option<&Workflow>) ->
                     && wf_id != wf.id
                 {
                     if let Some(raw_ver) = node.config.get("version") {
-                        let parsed = raw_ver
-                            .as_i64()
-                            .or_else(|| raw_ver.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64));
+                        let parsed = raw_ver.as_i64().or_else(|| {
+                            raw_ver
+                                .as_f64()
+                                .filter(|f| f.fract() == 0.0)
+                                .map(|f| f as i64)
+                        });
                         let Some(ver) = parsed else {
                             add_missing(
                                 &mut report,
@@ -1945,7 +1952,12 @@ fn collect_proposal_facts(catalog: &AuthoringCatalog, wf: &Workflow) -> Vec<Node
     let mcp_write: HashMap<String, bool> = catalog
         .mcp_tools
         .iter()
-        .map(|e| (format!("{}/{}", e.connection_alias, e.tool_name), e.write_side))
+        .map(|e| {
+            (
+                format!("{}/{}", e.connection_alias, e.tool_name),
+                e.write_side,
+            )
+        })
         .collect();
     let tool_fact =
         |node: &Node, tool: String, input: Option<&Map<String, Value>>, writes_auth: bool| {
@@ -2060,8 +2072,10 @@ static EXPLICIT_TOOL_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid explicit tool regex")
 });
 static EXPLICIT_MCP_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\bmcp(?:\s+tool|\s+herramienta)?\s+["']?([a-z][a-z0-9_-]*/[a-z][a-z0-9_.-]*)"#)
-        .expect("valid explicit mcp regex")
+    Regex::new(
+        r#"(?i)\bmcp(?:\s+tool|\s+herramienta)?\s+["']?([a-z][a-z0-9_-]*/[a-z][a-z0-9_.-]*)"#,
+    )
+    .expect("valid explicit mcp regex")
 });
 
 fn has_binding(list: &[Binding], kind: &str, field: &str, requested: &str) -> bool {
@@ -2147,9 +2161,8 @@ pub fn bind_proposal(
                 &|f| f.node_type == nt,
             );
         } else {
-            let trigger_ids = bounded_alternatives(
-                catalog.triggers.iter().map(|t| t.id.clone()).collect(),
-            );
+            let trigger_ids =
+                bounded_alternatives(catalog.triggers.iter().map(|t| t.id.clone()).collect());
             add_missing(
                 &mut report,
                 Binding {
@@ -2205,7 +2218,10 @@ pub fn bind_proposal(
                 "intent_effect",
                 "brief.externalEffects",
                 effect,
-                vec!["db.query.write".to_owned(), "db.query.transaction".to_owned()],
+                vec![
+                    "db.query.write".to_owned(),
+                    "db.query.transaction".to_owned(),
+                ],
                 &|f| f.tool == "db.query.write" || f.tool == "db.query.transaction",
             ),
             "pagerduty_acknowledge" => require(
@@ -2479,12 +2495,7 @@ pub fn bind_proposal(
 
 /* --------------------- Authority Change & Step Diff ----------------------- */
 
-const AUTHORITY_KINDS: [&str; 4] = [
-    "write_effects",
-    "approvals",
-    "credentials",
-    "agent_writes",
-];
+const AUTHORITY_KINDS: [&str; 4] = ["write_effects", "approvals", "credentials", "agent_writes"];
 const AUTHORITY_IDENTITY_CAP: usize = 25;
 const PROPOSAL_CHANGE_CAP: usize = 50;
 const PROPOSAL_FIELD_CAP: usize = 20;
@@ -2496,8 +2507,9 @@ static REVIEW_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static QUERY_PARAM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r##"[?&]([^=&\s"#]+)=([^&\s"#]*)"##).expect("valid qp regex"));
-static SECRET_REF_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\{\{\s*secret\.[A-Za-z0-9_.-]+\s*\}\}").expect("valid sref regex"));
+static SECRET_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\{\{\s*secret\.[A-Za-z0-9_.-]+\s*\}\}").expect("valid sref regex")
+});
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2884,23 +2896,24 @@ pub fn compare_proposal(
     let was_nodes: HashMap<&str, &Node> = before_nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut now_seen: HashSet<&str> = HashSet::new();
 
-    let make_change = |kind: &str, node: &Node, inc: &HashMap<&str, Vec<&Edge>>| -> ProposalChange {
-        let mut up: Vec<String> = inc
-            .get(node.id.as_str())
-            .map(|v| v.iter().map(|e| e.from.clone()).collect())
-            .unwrap_or_default();
-        up.sort();
-        up.dedup();
-        ProposalChange {
-            kind: kind.to_owned(),
-            node_id: node.id.clone(),
-            node_type: node.node_type.clone(),
-            label: masked_text(&node.label),
-            upstream: up,
-            fields: Vec::new(),
-            fields_truncated: false,
-        }
-    };
+    let make_change =
+        |kind: &str, node: &Node, inc: &HashMap<&str, Vec<&Edge>>| -> ProposalChange {
+            let mut up: Vec<String> = inc
+                .get(node.id.as_str())
+                .map(|v| v.iter().map(|e| e.from.clone()).collect())
+                .unwrap_or_default();
+            up.sort();
+            up.dedup();
+            ProposalChange {
+                kind: kind.to_owned(),
+                node_id: node.id.clone(),
+                node_type: node.node_type.clone(),
+                label: masked_text(&node.label),
+                upstream: up,
+                fields: Vec::new(),
+                fields_truncated: false,
+            }
+        };
 
     let mut added = Vec::new();
     let mut changed = Vec::new();
@@ -3335,7 +3348,8 @@ pub fn compile_workflow_assurance(
     let val: Value =
         serde_json::from_slice(raw).map_err(|_| "workflow must be a JSON object".to_owned())?;
     let (compiled, meta) = compile_workflow_assurance_document(prompt, &val)?;
-    let encoded = serde_json::to_vec(&compiled).map_err(|e| format!("encode assurance workflow: {e}"))?;
+    let encoded =
+        serde_json::to_vec(&compiled).map_err(|e| format!("encode assurance workflow: {e}"))?;
     let issues = if candidate_mode {
         validate_generated_workflow_candidate(&encoded)
     } else {
@@ -3732,7 +3746,10 @@ pub fn validate_experience_registration(
     .chain(brief.external_effects.iter().map(String::as_str))
     .chain(brief.approvals.iter().map(String::as_str))
     .chain(brief.examples.iter().map(String::as_str));
-    if all_strings.into_iter().any(|s| scrub_guidance_secrets(s) != s) {
+    if all_strings
+        .into_iter()
+        .any(|s| scrub_guidance_secrets(s) != s)
+    {
         return None;
     }
     let brief_val = serde_json::to_value(brief).ok()?;
@@ -3958,13 +3975,15 @@ pub fn copy_experience_proposal(
     if document.len() > MAX_EXPERIENCE_SOURCE_BYTES {
         return Err("incompatible");
     }
-    let mut wf = compatible_experience_source(catalog, &request.brief, &candidate.workflow_id, document)
-        .ok_or("incompatible")?;
+    let mut wf =
+        compatible_experience_source(catalog, &request.brief, &candidate.workflow_id, document)
+            .ok_or("incompatible")?;
     wf.id = draft_id.to_owned();
     for edit in &receipt.edits {
         wf.name = edit.value.clone();
     }
-    if !validate_workflow(&wf).valid || !bind_proposal(catalog, &request.brief, Some(&wf)).complete {
+    if !validate_workflow(&wf).valid || !bind_proposal(catalog, &request.brief, Some(&wf)).complete
+    {
         return Err("incompatible");
     }
     serde_json::to_vec(&wf).map_err(|_| "incompatible")
@@ -4023,15 +4042,21 @@ mod tests {
             structured_effects_provided: false,
         })
         .unwrap();
-        assert!(compiled.complete, "questions: {:?}", compiled.clarifying_questions);
+        assert!(
+            compiled.complete,
+            "questions: {:?}",
+            compiled.clarifying_questions
+        );
         let doc = compile_pagerduty_workflow(prompt, Utc::now(), None, Some(&compiled.brief))
             .expect("should compile pagerduty recipe");
         let raw = serde_json::to_vec(&doc).unwrap();
         assert!(parse_workflow(&raw).is_ok());
-        assert!(doc["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["id"] == "approve_action"));
+        assert!(
+            doc["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["id"] == "approve_action")
+        );
     }
 }

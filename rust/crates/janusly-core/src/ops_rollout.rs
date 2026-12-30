@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use regex::Regex;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::orgconfig::scrub_secret_shapes;
@@ -332,9 +332,8 @@ pub fn combine_recovery_autonomy_profiles(
 
 /* --------------------- Run Investigation Engine --------------------------- */
 
-static SECRET_TEMPLATE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\{\{\s*(secret|env)\.").expect("valid secret template regex")
-});
+static SECRET_TEMPLATE_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{\{\s*(secret|env)\.").expect("valid secret template regex"));
 
 const UPSTREAM_NEAR_MIN_SECS: i64 = 5 * 60;
 
@@ -377,7 +376,10 @@ fn builtin_tool_accepts_credential(tool_name: &str) -> Option<bool> {
     let idx = entries
         .binary_search_by(|e| e.name.as_str().cmp(tool_name))
         .ok()?;
-    let has_cred = entries[idx].input_fields.iter().any(|f| f.name == "credential");
+    let has_cred = entries[idx]
+        .input_fields
+        .iter()
+        .any(|f| f.name == "credential");
     Some(has_cred)
 }
 
@@ -629,7 +631,13 @@ fn build_hypothesis(
 
 fn network_hypothesis(f: &InvestigationFacts) -> Hypothesis {
     if !f.has_error {
-        return build_hypothesis("network", "inconclusive", "no_error", Map::new(), Vec::new());
+        return build_hypothesis(
+            "network",
+            "inconclusive",
+            "no_error",
+            Map::new(),
+            Vec::new(),
+        );
     }
     if f.result.category == "network_timeout" {
         let reason = if f.result.signature.starts_with("DNS lookup failed") {
@@ -641,7 +649,13 @@ fn network_hypothesis(f: &InvestigationFacts) -> Hypothesis {
         params.insert("signature".to_owned(), json!(f.result.signature));
         params.insert("count".to_owned(), json!(f.step_same_failures.max(1)));
         params.insert("runs".to_owned(), json!(f.step_runs.max(1)));
-        return build_hypothesis("network", "validated", reason, params, vec![f.failed_step()]);
+        return build_hypothesis(
+            "network",
+            "validated",
+            reason,
+            params,
+            vec![f.failed_step()],
+        );
     }
     if f.result.category == "unknown" {
         return build_hypothesis(
@@ -666,8 +680,8 @@ fn network_hypothesis(f: &InvestigationFacts) -> Hypothesis {
 fn credential_hypothesis(f: &InvestigationFacts) -> Hypothesis {
     let mut sig_params = Map::new();
     sig_params.insert("signature".to_owned(), json!(f.result.signature));
-    let rejected = f.result.signature.starts_with("HTTP 401 ")
-        || f.result.signature.starts_with("HTTP 403 ");
+    let rejected =
+        f.result.signature.starts_with("HTTP 401 ") || f.result.signature.starts_with("HTTP 403 ");
     let expired_params = f.expired_at.map(|exp| {
         let mut m = Map::new();
         m.insert("credential".to_owned(), json!(f.expired_credential));
@@ -767,7 +781,13 @@ fn upstream_hypothesis(f: &InvestigationFacts) -> Hypothesis {
         if reading.degraded && reading.near(f.failed_at) {
             let mut params = Map::new();
             params.insert("source".to_owned(), json!(reading.name));
-            return build_hypothesis("upstream", "validated", "upstream_degraded", params, Vec::new());
+            return build_hypothesis(
+                "upstream",
+                "validated",
+                "upstream_degraded",
+                params,
+                Vec::new(),
+            );
         }
         read.push(reading.name.as_str());
     }
@@ -834,7 +854,13 @@ fn change_hypothesis(f: &InvestigationFacts) -> Hypothesis {
     }
     let mut params = Map::new();
     params.insert("version".to_owned(), json!(f.version));
-    build_hypothesis("change", "inconclusive", "change_no_baseline", params, Vec::new())
+    build_hypothesis(
+        "change",
+        "inconclusive",
+        "change_no_baseline",
+        params,
+        Vec::new(),
+    )
 }
 
 pub fn evaluate_investigation(f: &InvestigationFacts) -> Investigation {
@@ -911,7 +937,9 @@ mod tests {
     fn autonomy_profile_fails_closed_when_contract_missing() {
         let profile = resolve_recovery_autonomy_profile(
             None,
-            RecoveryFailureClass::Semantic { detector_id: "det-1" },
+            RecoveryFailureClass::Semantic {
+                detector_id: "det-1",
+            },
         );
         assert_eq!(profile.level, None);
         assert_eq!(profile.source, "unavailable");

@@ -1,14 +1,14 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use janusly_core::agentclient::{
-    generate_token, missing_permissions, parse_capabilities, Capability, DEFAULT_EXPIRY_DAYS,
-    DEFAULT_RATE_PER_MINUTE, MAX_EXPIRY_DAYS, MAX_SCOPE_TAGS, MAX_SCOPE_WORKFLOW_IDS,
+    Capability, DEFAULT_EXPIRY_DAYS, DEFAULT_RATE_PER_MINUTE, MAX_EXPIRY_DAYS, MAX_SCOPE_TAGS,
+    MAX_SCOPE_WORKFLOW_IDS, generate_token, missing_permissions, parse_capabilities,
 };
 use janusly_core::oauth::{
     self, ACCESS_TTL_SECS, CODE_PREFIX, CODE_REUSE_ACTION, CODE_TTL_SECS, EVICTION_MIN_AGE_SECS,
@@ -16,18 +16,18 @@ use janusly_core::oauth::{
     REFRESH_PREFIX, REFRESH_REUSE_ACTION, REQUEST_TTL_SECS, RETRY_GRACE_SECS,
 };
 use janusly_core::rbac::Role;
-use janusly_db::agent_clients::{create_agent_client_tx, NewAgentClient};
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::agent_clients::{NewAgentClient, create_agent_client_tx};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::oauth as db_oauth;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use url::Url;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::agent_clients::{
     compute_expiry, creator_permissions, input_err, is_person_mode, sanitize_scope_values,
 };
@@ -365,7 +365,10 @@ pub async fn authorize(
     let expected_resource = oauth::resource_url(&issuer);
 
     if state_param.is_empty() {
-        return fail("invalid_request", "state is required, at most 512 characters");
+        return fail(
+            "invalid_request",
+            "state is required, at most 512 characters",
+        );
     }
     if response_type != "code" {
         return fail("unsupported_response_type", "response_type must be code");
@@ -450,8 +453,7 @@ pub async fn authorize(
         return fail("server_error", "the request could not be stored");
     }
 
-    let encoded_id: String =
-        url::form_urlencoded::byte_serialize(inserted.id.as_bytes()).collect();
+    let encoded_id: String = url::form_urlencoded::byte_serialize(inserted.id.as_bytes()).collect();
     let target = format!("{issuer}/?oauth_request={encoded_id}#/operations/agents");
     redirect_found(&target)
 }
@@ -1054,10 +1056,7 @@ async fn decide_core(state: &AppState, ctx: &AuthContext, id_raw: &str, body: Bo
         Err(err) => return err,
     };
 
-    let cap_strings: Vec<String> = capabilities
-        .iter()
-        .map(|c| c.as_str().to_owned())
-        .collect();
+    let cap_strings: Vec<String> = capabilities.iter().map(|c| c.as_str().to_owned()).collect();
     let generated = generate_token();
     let agent_client_id = Uuid::new_v4().to_string();
     let Ok(issued_client) = create_agent_client_tx(

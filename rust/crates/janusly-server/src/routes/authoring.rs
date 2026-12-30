@@ -1,60 +1,57 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration as ChronoDuration, Utc};
 use janusly_core::ai::{
-    ai_safe_operator_text, parse_json_value_bounded,
-    workflow_contains_unsafe_provider_secret, AiError, CallContext, GenerateTextInput,
-    GenerateTextResult,
+    AiError, CallContext, GenerateTextInput, GenerateTextResult, ai_safe_operator_text,
+    parse_json_value_bounded, workflow_contains_unsafe_provider_secret,
 };
 use janusly_core::authoring::{
-    bind_proposal, bind_workflow_json, capability_prompt_block, canonical_experience_key,
-    compare_proposal, compare_workflow_documents, compile_brief, compile_workflow_assurance,
-    compile_workflow_assurance_document, compatible_experience_source, compose_guidance_block,
-    compose_repair_prompt, contract_issue_fields, copy_experience_proposal,
-    deterministic_workflow, distinct_issue_codes, experience_consent_days,
-    guarded_incomplete_workflow, has_unbound_capability_identity, is_canonical_pagerduty,
-    issue_summary, missing_prompt_template_references, parse_proposal_baseline,
-    proposal_generation_prompt, propose_rules_decision, reference_retry_nudge,
-    same_decision_receipt, summarize_authority_change, supported_descriptive_edits,
-    valid_experience_id, validate_decision_request, validate_experience_registration,
-    validate_generated_workflow, validate_generated_workflow_candidate, AssuranceCompilation,
-    AuthorityChange, Binding, BindingReport, BriefCompilation, CompileBriefRequest,
-    DecisionReceipt, DecisionRequest, DescriptiveEdit, ExperienceCandidate, ExperienceList,
-    ExperienceRecord, ExperienceReference, ExperienceWorkflowDecision, IntentBrief,
-    ProposalChanges, ProposalDiff, AUTHORING_EXPERIENCE_POLICY_VERSION, GENERATE_SYSTEM_PROMPT,
-    MAX_BRIEF_PROMPT_CHARS, MAX_DECISION_REQUEST_BYTES, MAX_DECISION_RESULT_BYTES,
-    MAX_EXPERIENCE_CANDIDATES, MAX_EXPERIENCE_SOURCE_BYTES,
+    AUTHORING_EXPERIENCE_POLICY_VERSION, AssuranceCompilation, AuthorityChange, Binding,
+    BindingReport, BriefCompilation, CompileBriefRequest, DecisionReceipt, DecisionRequest,
+    DescriptiveEdit, ExperienceCandidate, ExperienceList, ExperienceRecord, ExperienceReference,
+    ExperienceWorkflowDecision, GENERATE_SYSTEM_PROMPT, IntentBrief, MAX_BRIEF_PROMPT_CHARS,
+    MAX_DECISION_REQUEST_BYTES, MAX_DECISION_RESULT_BYTES, MAX_EXPERIENCE_CANDIDATES,
+    MAX_EXPERIENCE_SOURCE_BYTES, ProposalChanges, ProposalDiff, bind_proposal, bind_workflow_json,
+    canonical_experience_key, capability_prompt_block, compare_proposal,
+    compare_workflow_documents, compatible_experience_source, compile_brief,
+    compile_workflow_assurance, compile_workflow_assurance_document, compose_guidance_block,
+    compose_repair_prompt, contract_issue_fields, copy_experience_proposal, deterministic_workflow,
+    distinct_issue_codes, experience_consent_days, guarded_incomplete_workflow,
+    has_unbound_capability_identity, is_canonical_pagerduty, issue_summary,
+    missing_prompt_template_references, parse_proposal_baseline, proposal_generation_prompt,
+    propose_rules_decision, reference_retry_nudge, same_decision_receipt,
+    summarize_authority_change, supported_descriptive_edits, valid_experience_id,
+    validate_decision_request, validate_experience_registration, validate_generated_workflow,
+    validate_generated_workflow_candidate,
 };
 use janusly_core::authoring_pagerduty::compile_pagerduty_workflow;
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::tools::{AuthoringCatalog, CATALOG_SCHEMA_VERSION};
 use janusly_core::workflow::{
-    canonical_workflow_document, check_workflow_readiness, parse_workflow, DomainIssue,
-    ReadinessIssue, ReadinessOptions, Workflow,
+    DomainIssue, ReadinessIssue, ReadinessOptions, Workflow, canonical_workflow_document,
+    check_workflow_readiness, parse_workflow,
 };
-use janusly_db::authoring::{
-    self as db_auth, NewAuthoringExperience, NewHandoff,
-};
-use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
-use janusly_db::prompts::{get_handoff, HandoffRow};
+use janusly_db::authoring::{self as db_auth, NewAuthoringExperience, NewHandoff};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
+use janusly_db::prompts::{HandoffRow, get_handoff};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::ai_runtime::{
-    check_org_budget, gate_budget, guarded_generate_text, load_org_config_map, resolve_ai_config,
-    AnthropicClient, BudgetCheckResult,
+    AnthropicClient, BudgetCheckResult, check_org_budget, gate_budget, guarded_generate_text,
+    load_org_config_map, resolve_ai_config,
 };
 use crate::auth::{AuthContext, RouteGate};
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, write_versioned, OpResult};
-use crate::routes::prompts::{handoff_view, HandoffEnvelope};
+use crate::response::{OpResult, write_unversioned, write_versioned};
+use crate::routes::prompts::{HandoffEnvelope, handoff_view};
 use crate::routes::workflow_lifecycle::build_authoring_catalog;
 use crate::routes::{authenticate_and_gate, query_pairs};
 use crate::{AppState, RequestId};
@@ -133,12 +130,14 @@ fn experience_enabled_env() -> bool {
 }
 
 fn experience_process_enabled() -> bool {
-    experience_enabled_env()
-        && std::env::var("JANUSLY_MEMORY_ENABLED").as_deref() == Ok("true")
+    experience_enabled_env() && std::env::var("JANUSLY_MEMORY_ENABLED").as_deref() == Ok("true")
 }
 
 fn is_person_mode(mode: Mode) -> bool {
-    matches!(mode, Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession)
+    matches!(
+        mode,
+        Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession
+    )
 }
 
 fn approval_actor_id(ctx: &AuthContext) -> String {
@@ -384,7 +383,9 @@ fn valid_experience_wire_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value.trim() == value
-        && !value.chars().any(|c| matches!(c, '\0' | '\r' | '\n' | '\t'))
+        && !value
+            .chars()
+            .any(|c| matches!(c, '\0' | '\r' | '\n' | '\t'))
 }
 
 fn decode_experience_edits(raw: Option<&[u8]>) -> Result<Vec<DescriptiveEdit>, ()> {
@@ -488,10 +489,9 @@ fn decode_experience_proposal_fields(
     {
         return Err(());
     }
-    let is_reuse =
-        receipt.receipt.mode == "REUSE" && receipt.receipt.reason == "exact_match";
-    let is_adapt = receipt.receipt.mode == "ADAPT"
-        && receipt.receipt.reason == "descriptive_adaptation";
+    let is_reuse = receipt.receipt.mode == "REUSE" && receipt.receipt.reason == "exact_match";
+    let is_adapt =
+        receipt.receipt.mode == "ADAPT" && receipt.receipt.reason == "descriptive_adaptation";
     if !is_reuse && !is_adapt {
         return Err(());
     }
@@ -1014,13 +1014,21 @@ fn generation_audit_metadata(meta: &GenerationMeta) -> Map<String, Value> {
     if !meta.repair_issue_codes.is_empty() {
         m.insert(
             "repairIssueCodes".to_owned(),
-            json!(&meta.repair_issue_codes[..meta.repair_issue_codes.len().min(AUDIT_ISSUE_CODE_LIMIT)]),
+            json!(
+                &meta.repair_issue_codes
+                    [..meta.repair_issue_codes.len().min(AUDIT_ISSUE_CODE_LIMIT)]
+            ),
         );
     }
     if !meta.repair_contract_fields.is_empty() {
         m.insert(
             "repairContractFields".to_owned(),
-            json!(&meta.repair_contract_fields[..meta.repair_contract_fields.len().min(AUDIT_ISSUE_CODE_LIMIT)]),
+            json!(
+                &meta.repair_contract_fields[..meta
+                    .repair_contract_fields
+                    .len()
+                    .min(AUDIT_ISSUE_CODE_LIMIT)]
+            ),
         );
     }
     m
@@ -1048,13 +1056,23 @@ fn fallback_generation_audit_metadata(
     if !meta.validation_issue_codes.is_empty() {
         m.insert(
             "validationIssueCodes".to_owned(),
-            json!(&meta.validation_issue_codes[..meta.validation_issue_codes.len().min(AUDIT_ISSUE_CODE_LIMIT)]),
+            json!(
+                &meta.validation_issue_codes[..meta
+                    .validation_issue_codes
+                    .len()
+                    .min(AUDIT_ISSUE_CODE_LIMIT)]
+            ),
         );
     }
     if !meta.validation_contract_fields.is_empty() {
         m.insert(
             "validationContractFields".to_owned(),
-            json!(&meta.validation_contract_fields[..meta.validation_contract_fields.len().min(AUDIT_ISSUE_CODE_LIMIT)]),
+            json!(
+                &meta.validation_contract_fields[..meta
+                    .validation_contract_fields
+                    .len()
+                    .min(AUDIT_ISSUE_CODE_LIMIT)]
+            ),
         );
     }
     Value::Object(m)
@@ -1121,14 +1139,8 @@ async fn invoke_guarded_generation(
             ..Default::default()
         },
     };
-    let res = guarded_generate_text(
-        pool,
-        client,
-        &ctx.user_id,
-        "ai.workflow.generated",
-        input,
-    )
-    .await;
+    let res =
+        guarded_generate_text(pool, client, &ctx.user_id, "ai.workflow.generated", input).await;
 
     match res {
         Ok(result) => {
@@ -1417,8 +1429,7 @@ async fn generate_workflow_from_prompt(
     let system_data = capability_prompt_block(catalog);
     let (client, settings) = resolve_ai_config(pool, &ctx.org_id).await;
 
-    if settings.prompt_max_chars > 0
-        && prompt.chars().count() > settings.prompt_max_chars as usize
+    if settings.prompt_max_chars > 0 && prompt.chars().count() > settings.prompt_max_chars as usize
     {
         let mut params = Map::new();
         params.insert("maxChars".to_owned(), json!(settings.prompt_max_chars));
@@ -1491,10 +1502,7 @@ async fn generate_workflow_from_prompt(
         .unwrap_or(1.0)
         .clamp(1.0, 5.0) as usize;
     let mut candidate_target = configured_n;
-    if configured_n > 1
-        && gate.monthly_usd_limit.is_some()
-        && gate.warning_threshold_crossed
-    {
+    if configured_n > 1 && gate.monthly_usd_limit.is_some() && gate.warning_threshold_crossed {
         candidate_target = 1;
         write_audit(
             pool,
@@ -1612,10 +1620,7 @@ fn experience_error_result(err: ExperienceError) -> OpResult {
     }
 }
 
-async fn check_experience_permissions(
-    state: &AppState,
-    ctx: &AuthContext,
-) -> Result<(), OpResult> {
+async fn check_experience_permissions(state: &AppState, ctx: &AuthContext) -> Result<(), OpResult> {
     let Some(resolver) = state.auth.as_ref() else {
         return Err(OpResult::internal_error());
     };
@@ -1650,10 +1655,7 @@ async fn open_experience_consent_tx<'a>(
     if !valid_experience_id(org_id) {
         return Err(ExperienceError::BriefInvalid);
     }
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|_| ExperienceError::Internal)?;
+    let mut tx = pool.begin().await.map_err(|_| ExperienceError::Internal)?;
     if read_only {
         sqlx::query("SET LOCAL synchronous_commit = off")
             .execute(&mut *tx)
@@ -1777,13 +1779,13 @@ async fn select_experience(
         }
     }
 
-    let receipt =
-        propose_rules_decision(&projection).ok_or(ExperienceError::SourceUnavailable)?;
-    let recheck = |proj: &DecisionRequest, expected: &DecisionReceipt| -> Result<(), ExperienceError> {
+    let receipt = propose_rules_decision(&projection).ok_or(ExperienceError::SourceUnavailable)?;
+    let recheck = |proj: &DecisionRequest,
+                   expected: &DecisionReceipt|
+     -> Result<(), ExperienceError> {
         let mut check = proj.clone();
         check.as_of = Utc::now();
-        let final_r =
-            propose_rules_decision(&check).ok_or(ExperienceError::SourceUnavailable)?;
+        let final_r = propose_rules_decision(&check).ok_or(ExperienceError::SourceUnavailable)?;
         if !same_decision_receipt(&final_r, expected) {
             return Err(ExperienceError::SourceUnavailable);
         }
@@ -1806,25 +1808,17 @@ async fn select_experience(
         let Some((cand, doc_bytes)) = sources.iter().find(|(c, _)| c.id == target_cid) else {
             return Err(ExperienceError::SourceUnavailable);
         };
-        let copied = copy_experience_proposal(
-            &projection,
-            &receipt,
-            cand,
-            doc_bytes,
-            draft_id,
-            catalog,
-        )
-        .map_err(|code| match code {
-            "unavailable" => ExperienceError::SourceUnavailable,
-            _ => ExperienceError::SourceIncompatible,
-        })?;
+        let copied =
+            copy_experience_proposal(&projection, &receipt, cand, doc_bytes, draft_id, catalog)
+                .map_err(|code| match code {
+                    "unavailable" => ExperienceError::SourceUnavailable,
+                    _ => ExperienceError::SourceIncompatible,
+                })?;
         recheck(&projection, &receipt)?;
         draft = Some(copied);
     }
 
-    tx.commit()
-        .await
-        .map_err(|_| ExperienceError::Internal)?;
+    tx.commit().await.map_err(|_| ExperienceError::Internal)?;
     Ok((
         ExperienceSelection {
             request: projection,
@@ -2014,7 +2008,12 @@ async fn experience_proposal(
 
     let input = DecisionRequest {
         organization_id: ctx.org_id.clone(),
-        context_revision: experience_context_revision(ctx, request, &compiled.brief, &catalog.version),
+        context_revision: experience_context_revision(
+            ctx,
+            request,
+            &compiled.brief,
+            &catalog.version,
+        ),
         catalog_version: catalog.version.clone(),
         as_of: Utc::now(),
         brief: compiled.brief.clone(),
@@ -2573,9 +2572,16 @@ async fn build_workflow_proposal(
     let mut experience = ExperienceProposalAttempt::default();
 
     if !catalog_changed || request.experience_receipt.is_some() {
-        experience =
-            experience_proposal(state, pool, ctx, request, compiled, &catalog, &proposal_prompt)
-                .await;
+        experience = experience_proposal(
+            state,
+            pool,
+            ctx,
+            request,
+            compiled,
+            &catalog,
+            &proposal_prompt,
+        )
+        .await;
         if let Some(failure) = experience.failure {
             return Err(failure);
         }
@@ -2720,8 +2726,7 @@ async fn build_workflow_proposal(
         diff.nodes_changed = steps.changed;
         diff.nodes_removed = steps.removed;
     }
-    let authority_change =
-        summarize_authority_change(&catalog, baseline.as_ref(), compared);
+    let authority_change = summarize_authority_change(&catalog, baseline.as_ref(), compared);
 
     let proposal = WorkflowProposal {
         workflow: finalized.workflow_doc,
@@ -2738,7 +2743,9 @@ async fn build_workflow_proposal(
         diff,
         authority_change,
         changes,
-        applicable: compiled.complete && finalized.bindings.complete && finalized.workflow.is_some(),
+        applicable: compiled.complete
+            && finalized.bindings.complete
+            && finalized.workflow.is_some(),
     };
 
     let mut response = Map::new();
@@ -2803,8 +2810,15 @@ pub async fn compile_workflow_brief_unversioned(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    if let Err(res) =
-        authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AI_WRITE_VIEWER_GATE).await
+    if let Err(res) = authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        AI_WRITE_VIEWER_GATE,
+    )
+    .await
     {
         return res;
     }
@@ -2819,8 +2833,15 @@ pub async fn compile_workflow_brief_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    if let Err(res) =
-        authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AI_WRITE_VIEWER_GATE).await
+    if let Err(res) = authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        AI_WRITE_VIEWER_GATE,
+    )
+    .await
     {
         return res;
     }
@@ -3110,11 +3131,17 @@ pub async fn list_authoring_experiences_v1(
     }
     let pairs = query_pairs(&uri);
     if pairs.len() != 1 || pairs[0].0 != "workflowId" {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     }
     let workflow_id = &pairs[0].1;
     if !valid_experience_id(workflow_id) {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     }
     let (mut tx, _) = match open_experience_consent_tx(pool, &ctx.org_id, false, true).await {
         Ok(v) => v,
@@ -3150,7 +3177,10 @@ pub async fn list_authoring_experiences_v1(
     if tx.commit().await.is_err() {
         return write_versioned(&req_id, OpResult::internal_error());
     }
-    write_versioned(&req_id, OpResult::ok(&ExperienceList { entries, truncated }))
+    write_versioned(
+        &req_id,
+        OpResult::ok(&ExperienceList { entries, truncated }),
+    )
 }
 
 pub async fn register_authoring_experience_v1(
@@ -3184,11 +3214,17 @@ pub async fn register_authoring_experience_v1(
         return write_versioned(&req_id, experience_error_result(ExperienceError::Disabled));
     }
     let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES).await else {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     };
     let Ok(fields) = decode_experience_object_raw(&bytes, &["workflowId", "versionId", "brief"])
     else {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     };
     let workflow_id: String = match fields.get("workflowId") {
         Some(b) => match serde_json::from_slice(b) {
@@ -3215,13 +3251,22 @@ pub async fn register_authoring_experience_v1(
         None => String::new(),
     };
     let Some(brief_bytes) = fields.get("brief") else {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     };
     if decode_experience_object_raw(brief_bytes, BRIEF_KEYS).is_err() {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     }
     let Ok(brief_wire) = decode_optional_intent_brief(Some(brief_bytes)) else {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     };
 
     let fresh_id = Uuid::new_v4().to_string();
@@ -3233,7 +3278,10 @@ pub async fn register_authoring_experience_v1(
         &version_id,
         &brief_wire.brief,
     ) else {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     };
 
     let catalog = build_authoring_catalog(pool, &ctx.org_id).await;
@@ -3307,7 +3355,10 @@ pub async fn register_authoring_experience_v1(
     {
         Ok(Some(row)) => row,
         Ok(None) => {
-            return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+            return write_versioned(
+                &req_id,
+                experience_error_result(ExperienceError::BriefInvalid),
+            );
         }
         Err(_) => return write_versioned(&req_id, OpResult::internal_error()),
     };
@@ -3370,10 +3421,16 @@ pub async fn revoke_authoring_experience_v1(
         return write_versioned(&req_id, denied);
     }
     let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES).await else {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     };
     let Ok(fields) = decode_experience_object_raw(&bytes, &["id"]) else {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     };
     let id: String = match fields.get("id") {
         Some(b) => match serde_json::from_slice(b) {
@@ -3388,7 +3445,10 @@ pub async fn revoke_authoring_experience_v1(
         None => String::new(),
     };
     if !valid_experience_id(&ctx.org_id) || !valid_experience_id(&id) {
-        return write_versioned(&req_id, experience_error_result(ExperienceError::BriefInvalid));
+        return write_versioned(
+            &req_id,
+            experience_error_result(ExperienceError::BriefInvalid),
+        );
     }
 
     let count = match db_auth::revoke_authoring_experience(pool, &ctx.org_id, &id, Utc::now()).await

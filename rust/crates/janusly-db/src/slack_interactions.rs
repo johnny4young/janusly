@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use sqlx::types::Json;
 use sqlx::PgPool;
+use sqlx::types::Json;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct SlackInteractionConnectionRow {
@@ -120,13 +120,12 @@ pub async fn delete_slack_interaction_connection(
     org_id: &str,
     id: &str,
 ) -> Result<u64, sqlx::Error> {
-    let res = sqlx::query(
-        "DELETE FROM slack_interaction_connections WHERE org_id = $1 AND id = $2",
-    )
-    .bind(org_id)
-    .bind(id)
-    .execute(pool)
-    .await?;
+    let res =
+        sqlx::query("DELETE FROM slack_interaction_connections WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(id)
+            .execute(pool)
+            .await?;
     Ok(res.rows_affected())
 }
 

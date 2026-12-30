@@ -1,14 +1,14 @@
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration as ChronoDuration, Utc};
 use janusly_core::orgconfig::matches_forbidden_value;
 use janusly_core::rbac::Role;
 use janusly_core::wire::{
-    format_millis_utc, format_rfc3339_nano_local, parse_events_cursor, raw_or_null,
-    BEFORE_ID_SENTINEL,
+    BEFORE_ID_SENTINEL, format_millis_utc, format_rfc3339_nano_local, parse_events_cursor,
+    raw_or_null,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::org_extras as db_extra;
 use janusly_db::workflow_meta::{self as db_meta, UpsertWorkflowMeta, WorkflowMetadataRow};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -79,12 +79,11 @@ pub async fn list_workflow_trash(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE)
-        .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE).await {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(resolver) = state.auth.as_ref() else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -160,12 +159,11 @@ pub async fn get_workflow_metadata(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE)
-        .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE).await {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(resolver) = state.auth.as_ref() else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -183,10 +181,12 @@ pub async fn get_workflow_metadata(
         Err(_) => return write_unversioned(OpResult::internal_error()),
     }
     match db_meta::get_workflow_metadata(pool, &ctx.org_id, &workflow_id).await {
-        Ok(Some(row)) => {
-            write_unversioned(OpResult::ok(&serde_json::json!({ "metadata": metadata_view(&row) })))
-        }
-        Ok(None) => write_unversioned(OpResult::ok(&serde_json::json!({ "metadata": Value::Null }))),
+        Ok(Some(row)) => write_unversioned(OpResult::ok(
+            &serde_json::json!({ "metadata": metadata_view(&row) }),
+        )),
+        Ok(None) => write_unversioned(OpResult::ok(
+            &serde_json::json!({ "metadata": Value::Null }),
+        )),
         Err(_) => write_unversioned(OpResult::internal_error()),
     }
 }
@@ -295,12 +295,11 @@ pub async fn list_workflow_tags(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE)
-        .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE).await {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(resolver) = state.auth.as_ref() else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -317,12 +316,11 @@ pub async fn list_workflow_folders(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE)
-        .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE).await {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(resolver) = state.auth.as_ref() else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -442,12 +440,11 @@ pub async fn list_input_presets(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE)
-        .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, WF_READ_GATE).await {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(resolver) = state.auth.as_ref() else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -1161,17 +1158,13 @@ async fn rename_folder_core(state: &AppState, ctx: &AuthContext, body: Body) -> 
     }
 
     let pool = resolver.pool();
-    let changed = match db_meta::rename_workflow_folder_bulk(
-        pool,
-        &ctx.org_id,
-        &parsed.from,
-        &parsed.to,
-    )
-    .await
-    {
-        Ok(n) => n,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let changed =
+        match db_meta::rename_workflow_folder_bulk(pool, &ctx.org_id, &parsed.from, &parsed.to)
+            .await
+        {
+            Ok(n) => n,
+            Err(_) => return OpResult::internal_error(),
+        };
     let audit_id = Uuid::new_v4().to_string();
     let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
     let meta = serde_json::json!({ "from": parsed.from, "to": parsed.to, "affected": changed });
@@ -1226,11 +1219,11 @@ async fn delete_folder_core(state: &AppState, ctx: &AuthContext, body: Body) -> 
     }
 
     let pool = resolver.pool();
-    let changed = match db_meta::delete_workflow_folder_bulk(pool, &ctx.org_id, &parsed.folder).await
-    {
-        Ok(n) => n,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let changed =
+        match db_meta::delete_workflow_folder_bulk(pool, &ctx.org_id, &parsed.folder).await {
+            Ok(n) => n,
+            Err(_) => return OpResult::internal_error(),
+        };
     let audit_id = Uuid::new_v4().to_string();
     let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
     let meta = serde_json::json!({ "folder": parsed.folder, "affected": changed });
@@ -1290,12 +1283,11 @@ async fn assign_folder_core(state: &AppState, ctx: &AuthContext, body: Body) -> 
     }
 
     let pool = resolver.pool();
-    let owned = match db_meta::list_owned_active_workflow_ids(pool, &ctx.org_id, &workflow_ids)
-        .await
-    {
-        Ok(ids) => ids,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let owned =
+        match db_meta::list_owned_active_workflow_ids(pool, &ctx.org_id, &workflow_ids).await {
+            Ok(ids) => ids,
+            Err(_) => return OpResult::internal_error(),
+        };
     let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
     if !owned.is_empty() {
         let folder_opt = (!folder.is_empty()).then_some(folder.as_str());
@@ -1453,11 +1445,17 @@ async fn rename_tag_core(state: &AppState, ctx: &AuthContext, body: Body) -> OpR
     }
 
     let pool = resolver.pool();
-    let changed =
-        match db_meta::rename_workflow_tag_bulk(pool, &ctx.org_id, &parsed.from, &parsed.to).await {
-            Ok(n) => n,
-            Err(_) => return OpResult::internal_error(),
-        };
+    let changed = match db_meta::rename_workflow_tag_bulk(
+        pool,
+        &ctx.org_id,
+        &parsed.from,
+        &parsed.to,
+    )
+    .await
+    {
+        Ok(n) => n,
+        Err(_) => return OpResult::internal_error(),
+    };
     let audit_id = Uuid::new_v4().to_string();
     let actor_id = (!ctx.user_id.is_empty()).then_some(ctx.user_id.as_str());
     let meta = serde_json::json!({ "from": parsed.from, "to": parsed.to, "affected": changed });
@@ -1633,12 +1631,11 @@ async fn put_input_preset_core(
     {
         return OpResult::internal_error();
     }
-    let count = match db_meta::count_workflow_input_presets_tx(&mut tx, &ctx.org_id, workflow_id)
-        .await
-    {
-        Ok(c) => c,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let count =
+        match db_meta::count_workflow_input_presets_tx(&mut tx, &ctx.org_id, workflow_id).await {
+            Ok(c) => c,
+            Err(_) => return OpResult::internal_error(),
+        };
     if count >= INPUT_PRESET_MAX_PER_WORKFLOW {
         let replaces = match db_meta::workflow_input_preset_exists_tx(
             &mut tx,

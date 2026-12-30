@@ -4,10 +4,10 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::authoring::{choose, IntentBrief, SPANISH_WORD_RE};
+use crate::authoring::{IntentBrief, SPANISH_WORD_RE, choose};
 use crate::tools::AuthoringCatalog;
 
 pub const DEFAULT_PAGERDUTY_SNOOZE_SECONDS: i64 = 12 * 60 * 60;
@@ -65,16 +65,20 @@ pub static PAGERDUTY_WEEK_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid pd week regex")
 });
 static PAGERDUTY_ALL_DAYS_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:24\s*[x/]\s*7|all\s+week|every\s+day|toda\s+la\s+semana|todos\s+los\s+d[ií]as)")
-        .expect("valid pd all days regex")
+    Regex::new(
+        r"(?i)(?:24\s*[x/]\s*7|all\s+week|every\s+day|toda\s+la\s+semana|todos\s+los\s+d[ií]as)",
+    )
+    .expect("valid pd all days regex")
 });
 static PAGERDUTY_INSIDE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:during|inside|within|between|only\s+from|durante|dentro\s+de|entre|en\s+(?:ciertos?\s+)?rangos?)")
         .expect("valid pd inside regex")
 });
 static PAGERDUTY_OUTSIDE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:off[- ]?hours|after[- ]?hours|outside|non[- ]?business|fuera\s+de|no\s+laboral)")
-        .expect("valid pd outside regex")
+    Regex::new(
+        r"(?i)(?:off[- ]?hours|after[- ]?hours|outside|non[- ]?business|fuera\s+de|no\s+laboral)",
+    )
+    .expect("valid pd outside regex")
 });
 static PAGERDUTY_EU_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:\b(?:pagerduty\s+)?eu\s+region\b|\b(?:pagerduty\s+)?(?:region|regi[oó]n)\s*[:=]?\s*eu\b)")
@@ -439,7 +443,11 @@ fn extract_pagerduty_flow_settings(
 
 fn pagerduty_flow_id() -> String {
     let raw = Uuid::new_v4().to_string().to_lowercase();
-    let hex_only: String = raw.chars().filter(|c| c.is_ascii_hexdigit()).take(32).collect();
+    let hex_only: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(32)
+        .collect();
     format!("pagerduty_off_hours_{hex_only}")
 }
 
@@ -609,10 +617,19 @@ pub fn compile_pagerduty_workflow(
         "incident".to_owned(),
         json!("{{context.load_incident.output.result.incident}}"),
     );
-    policy_input.insert("pagerDutyUserId".to_owned(), json!(settings.pagerduty_user_id));
-    policy_input.insert("snoozeSeconds".to_owned(), json!("{{context.input.snoozeSeconds}}"));
+    policy_input.insert(
+        "pagerDutyUserId".to_owned(),
+        json!(settings.pagerduty_user_id),
+    );
+    policy_input.insert(
+        "snoozeSeconds".to_owned(),
+        json!("{{context.input.snoozeSeconds}}"),
+    );
     policy_input.insert("timeZone".to_owned(), json!("{{context.input.timeZone}}"));
-    policy_input.insert("windowMode".to_owned(), json!("{{context.input.windowMode}}"));
+    policy_input.insert(
+        "windowMode".to_owned(),
+        json!("{{context.input.windowMode}}"),
+    );
     policy_input.insert(
         "workingHours".to_owned(),
         json!([{
@@ -624,8 +641,14 @@ pub fn compile_pagerduty_workflow(
     policy_input.insert("serviceIds".to_owned(), json!(settings.service_ids));
     policy_input.insert("urgencies".to_owned(), json!(settings.urgencies));
     if !settings.active_from.is_empty() && !settings.active_until.is_empty() {
-        policy_input.insert("activeFrom".to_owned(), json!("{{context.input.activeFrom}}"));
-        policy_input.insert("activeUntil".to_owned(), json!("{{context.input.activeUntil}}"));
+        policy_input.insert(
+            "activeFrom".to_owned(),
+            json!("{{context.input.activeFrom}}"),
+        );
+        policy_input.insert(
+            "activeUntil".to_owned(),
+            json!("{{context.input.activeUntil}}"),
+        );
     }
 
     let api_input = json!({
@@ -771,7 +794,10 @@ pub fn compile_pagerduty_workflow(
         positions.insert("recheck_incident".to_owned(), json!({ "x": 540, "y": 220 }));
         positions.insert("approval_clock".to_owned(), json!({ "x": 280, "y": 220 }));
         positions.insert("recheck_policy".to_owned(), json!({ "x": 20, "y": 220 }));
-        positions.insert("stale_approval_evidence".to_owned(), json!({ "x": 20, "y": 700 }));
+        positions.insert(
+            "stale_approval_evidence".to_owned(),
+            json!({ "x": 20, "y": 700 }),
+        );
     }
 
     let action_decision = format!("{{{{context.{action_decision_node}.output.result.reason}}}}");
@@ -868,7 +894,10 @@ pub fn compile_pagerduty_workflow(
         json!({ "from": "verify_incident", "to": "verify_outcome", "condition": action_cond }),
         json!({ "from": "verify_outcome", "to": "action_evidence", "condition": action_cond }),
     ]);
-    positions.insert("acknowledge_incident".to_owned(), json!({ "x": 20, "y": 380 }));
+    positions.insert(
+        "acknowledge_incident".to_owned(),
+        json!({ "x": 20, "y": 380 }),
+    );
     positions.insert("snooze_incident".to_owned(), json!({ "x": 280, "y": 380 }));
     positions.insert("verify_incident".to_owned(), json!({ "x": 540, "y": 380 }));
     positions.insert("verify_outcome".to_owned(), json!({ "x": 800, "y": 380 }));
@@ -894,8 +923,14 @@ pub fn compile_pagerduty_workflow(
     }
 
     let mut outcome_mapping = Map::from_iter([
-        ("action".to_owned(), json!("{{context.action_evidence.output}}")),
-        ("ignored".to_owned(), json!("{{context.ignored_evidence.output}}")),
+        (
+            "action".to_owned(),
+            json!("{{context.action_evidence.output}}"),
+        ),
+        (
+            "ignored".to_owned(),
+            json!("{{context.ignored_evidence.output}}"),
+        ),
     ]);
     if settings.require_approval {
         outcome_mapping.insert(
@@ -920,7 +955,10 @@ pub fn compile_pagerduty_workflow(
     if settings.require_approval {
         edges.push(json!({ "from": "stale_approval_evidence", "to": "outcome_projection" }));
     }
-    positions.insert("outcome_projection".to_owned(), json!({ "x": 540, "y": 700 }));
+    positions.insert(
+        "outcome_projection".to_owned(),
+        json!({ "x": 540, "y": 700 }),
+    );
 
     Some(json!({
         "dslVersion": "1.0",

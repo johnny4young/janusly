@@ -48,17 +48,17 @@ pub mod workflow_meta;
 pub mod workflow_save;
 pub mod workflows;
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Response, Uri};
 use axum::routing::{delete, get, post, put};
-use axum::Router;
 use janusly_core::orgconfig::AGENTS_REQUIRE_SECOND_PERSON_KEY;
 use janusly_db::org_admin as db_org;
 use sqlx::PgPool;
 
-use crate::auth::{check_session_csrf, AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_v1_unauthorized, write_versioned, OpResult};
 use crate::AppState;
+use crate::auth::{AuthContext, RouteGate, check_session_csrf};
+use crate::response::{OpResult, write_unversioned, write_v1_unauthorized, write_versioned};
 
 pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
     let router = router
@@ -67,9 +67,15 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/v1/workflows", get(workflows::list_workflows_v1))
         .route("/workflows", get(workflows::list_workflows_unversioned))
         .route("/v1/workflows/latest", get(workflows::latest_workflow_v1))
-        .route("/workflows/latest", get(workflows::latest_workflow_unversioned))
+        .route(
+            "/workflows/latest",
+            get(workflows::latest_workflow_unversioned),
+        )
         .route("/v1/workflows/versions", get(workflows::list_versions_v1))
-        .route("/workflows/versions", get(workflows::list_versions_unversioned))
+        .route(
+            "/workflows/versions",
+            get(workflows::list_versions_unversioned),
+        )
         .route(
             "/v1/workflows/versions/{versionId}",
             get(workflows::get_version_snapshot_v1),
@@ -158,7 +164,10 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             post(credentials::set_credential_expiry),
         )
         // Org roles, permission catalog, members, invitations, owner transfer
-        .route("/org/permissions/catalog", get(roles::get_permissions_catalog))
+        .route(
+            "/org/permissions/catalog",
+            get(roles::get_permissions_catalog),
+        )
         .route(
             "/org/roles",
             get(roles::list_roles).post(roles::create_role),
@@ -185,7 +194,10 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             get(org_config::list_org_config).post(org_config::update_org_config),
         )
         .route("/workflows/tags", get(workflow_meta::list_workflow_tags))
-        .route("/workflows/folders", get(workflow_meta::list_workflow_folders))
+        .route(
+            "/workflows/folders",
+            get(workflow_meta::list_workflow_folders),
+        )
         .route(
             "/workflows/folders/rename",
             post(workflow_meta::rename_workflow_folder_bulk),
@@ -285,7 +297,10 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/v1/agent-clients",
             get(agent_clients::list_v1).post(agent_clients::create_v1),
         )
-        .route("/agent-clients/{id}", get(agent_clients::detail_unversioned))
+        .route(
+            "/agent-clients/{id}",
+            get(agent_clients::detail_unversioned),
+        )
         .route("/v1/agent-clients/{id}", get(agent_clients::detail_v1))
         .route(
             "/agent-clients/{id}/rotate",
@@ -337,7 +352,10 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/publish-requests/{id}",
             get(publish_requests::detail_unversioned),
         )
-        .route("/v1/publish-requests/{id}", get(publish_requests::detail_v1))
+        .route(
+            "/v1/publish-requests/{id}",
+            get(publish_requests::detail_v1),
+        )
         .route(
             "/publish-requests/{id}/approve",
             post(publish_requests::approve_unversioned),
@@ -561,7 +579,10 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             post(scim::workos_directory_webhook),
         )
         // OAuth 2.1 consent routes (always mounted) + public endpoints (mounted when issuer configured)
-        .route("/oauth/requests/{requestId}", get(oauth::get_consent_request))
+        .route(
+            "/oauth/requests/{requestId}",
+            get(oauth::get_consent_request),
+        )
         .route(
             "/oauth/requests/{requestId}/decision",
             post(oauth::decide_consent_request),
@@ -796,10 +817,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             post(system_ops::post_dlq_resolve_unversioned),
         )
         .route("/v1/dlq/resolve", post(system_ops::post_dlq_resolve_v1))
-        .route(
-            "/dlq/bulk-resolve",
-            post(system_ops::post_dlq_bulk_resolve),
-        )
+        .route("/dlq/bulk-resolve", post(system_ops::post_dlq_bulk_resolve))
         .route(
             "/workflows/{id}/trigger-events",
             get(system_ops::get_workflow_trigger_events_unversioned),
@@ -1010,10 +1028,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/workflows/readiness",
             post(workflow_save::readiness_unversioned),
         )
-        .route(
-            "/v1/workflows/readiness",
-            post(workflow_save::readiness_v1),
-        )
+        .route("/v1/workflows/readiness", post(workflow_save::readiness_v1))
         .route(
             "/workflows/save",
             post(workflow_save::save_workflow_unversioned),
@@ -1028,10 +1043,7 @@ pub fn mount_native_routes(router: Router<AppState>) -> Router<AppState> {
             "/auto-healing/scan",
             post(dlq_replay::post_auto_healing_scan),
         )
-        .route(
-            "/auto-healing/{id}",
-            get(recovery_ops::get_auto_healing),
-        )
+        .route("/auto-healing/{id}", get(recovery_ops::get_auto_healing))
         .route(
             "/auto-healing/{id}/decide",
             post(dlq_replay::post_auto_healing_decide),
@@ -1096,7 +1108,11 @@ pub async fn authenticate_and_gate(
 ) -> Result<AuthContext, Response<Body>> {
     let is_v1 = uri.path().starts_with("/v1/");
     let Some(resolver) = state.auth.as_ref() else {
-        return Err(write_rejection(is_v1, request_id, OpResult::internal_error()));
+        return Err(write_rejection(
+            is_v1,
+            request_id,
+            OpResult::internal_error(),
+        ));
     };
 
     let (ctx, preloaded) = match resolver.resolve_context_with_snapshot(headers).await {
@@ -1116,7 +1132,11 @@ pub async fn authenticate_and_gate(
         Ok(Some(denied)) => return Err(write_rejection(is_v1, request_id, denied)),
         Err(err) => {
             tracing::error!(error = %err, request_id = %request_id, "authz gate failed");
-            return Err(write_rejection(is_v1, request_id, OpResult::internal_error()));
+            return Err(write_rejection(
+                is_v1,
+                request_id,
+                OpResult::internal_error(),
+            ));
         }
     }
 

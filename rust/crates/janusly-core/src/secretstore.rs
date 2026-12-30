@@ -2,10 +2,10 @@ use std::fs;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine;
-use rand::rngs::OsRng;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use rand::RngCore;
+use rand::rngs::OsRng;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -107,7 +107,10 @@ impl CredentialMasterKeyRing {
     /// Boot-time probe matching Go's `AssertCredentialRootKeyUsable`.
     /// Returns `Ok(None)` when no key is configured (legacy env-ref-only mode).
     pub fn from_env_optional() -> Result<Option<Self>, SecretStoreError> {
-        Self::load_optional(|k| std::env::var(k).ok(), |path| fs::read_to_string(path).ok())
+        Self::load_optional(
+            |k| std::env::var(k).ok(),
+            |path| fs::read_to_string(path).ok(),
+        )
     }
 
     pub fn load_optional<E, R>(getenv: E, read_file: R) -> Result<Option<Self>, SecretStoreError>
@@ -244,11 +247,7 @@ pub fn credential_secret_ref(id: &str) -> String {
 
 pub fn parse_credential_secret_ref(secret_ref: &str) -> Option<&str> {
     let id = secret_ref.strip_prefix(SECRET_REF_PREFIX)?;
-    if is_managed_uuid(id) {
-        Some(id)
-    } else {
-        None
-    }
+    if is_managed_uuid(id) { Some(id) } else { None }
 }
 
 pub fn is_managed_credential_secret_ref(secret_ref: &str) -> bool {
@@ -347,7 +346,8 @@ fn decode_root_key(raw: &str) -> Result<Zeroizing<[u8; ROOT_KEY_BYTES]>, SecretS
         arr.copy_from_slice(&decoded);
         return Ok(arr);
     }
-    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+    if trimmed.len() == 64
+        && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
         && let Ok(decoded) = hex::decode(trimmed)
         && decoded.len() == ROOT_KEY_BYTES
     {
@@ -380,7 +380,8 @@ fn seal_aes_gcm(
     key: &[u8; 32],
     associated_data: &[u8],
 ) -> Result<(Vec<u8>, [u8; NONCE_BYTES]), SecretStoreError> {
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| SecretStoreError::ResolutionUnavailable)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key).map_err(|_| SecretStoreError::ResolutionUnavailable)?;
     let mut nonce_bytes = [0u8; NONCE_BYTES];
     OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from_slice(&nonce_bytes);
@@ -405,7 +406,8 @@ fn open_aes_gcm(
     if nonce_bytes.len() != NONCE_BYTES || ciphertext_and_tag.len() < GCM_TAG_BYTES {
         return Err(SecretStoreError::ResolutionUnavailable);
     }
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| SecretStoreError::ResolutionUnavailable)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key).map_err(|_| SecretStoreError::ResolutionUnavailable)?;
     let nonce = Nonce::from_slice(nonce_bytes);
     cipher
         .decrypt(
@@ -435,7 +437,9 @@ mod tests {
         let key_a = hex::encode([0xAAu8; 32]);
         let key_b = hex::encode([0xBBu8; 32]);
         let ring_a = CredentialMasterKeyRing::from_raw_keys(&key_a, &[]).unwrap();
-        let sealed = ring_a.seal("org-1", "cred-1", 1, "super-secret-token").unwrap();
+        let sealed = ring_a
+            .seal("org-1", "cred-1", 1, "super-secret-token")
+            .unwrap();
 
         let stored = StoredEnvelope {
             org_id: "org-1",
@@ -453,7 +457,10 @@ mod tests {
 
         // Rotated ring (current=key_b, previous=[key_a]) decrypts key_a-wrapped rows.
         let rotated = CredentialMasterKeyRing::from_raw_keys(&key_b, &[&key_a]).unwrap();
-        assert_eq!(rotated.open(&stored).unwrap().as_str(), "super-secret-token");
+        assert_eq!(
+            rotated.open(&stored).unwrap().as_str(),
+            "super-secret-token"
+        );
 
         // Wrong org AAD fails closed.
         let wrong_org = StoredEnvelope {
@@ -467,7 +474,10 @@ mod tests {
     fn env_ref_policy_blocks_reserved_and_allows_carveout() {
         let no_env = |_: &str| None;
         assert!(!env_ref_allowed_with_env("JANUSLY_DATABASE_URL", no_env));
-        assert!(!env_ref_allowed_with_env("SUPABASE_SERVICE_ROLE_KEY", no_env));
+        assert!(!env_ref_allowed_with_env(
+            "SUPABASE_SERVICE_ROLE_KEY",
+            no_env
+        ));
         assert!(!env_ref_allowed_with_env("DATABASE_URL", no_env));
         assert!(env_ref_allowed_with_env("JANUSLY_CRED_SLACK_BOT", no_env));
         assert!(env_ref_allowed_with_env("CUSTOM_WEBHOOK_TOKEN", no_env));
@@ -479,15 +489,24 @@ mod tests {
         assert!(env_ref_allowed_with_env("EXACT_VAR", with_allowlist));
         assert!(!env_ref_allowed_with_env("OTHER_VAR", with_allowlist));
         // Reserved always wins even if allowlisted.
-        assert!(!env_ref_allowed_with_env("JANUSLY_API_SERVICE_TOKEN", with_allowlist));
+        assert!(!env_ref_allowed_with_env(
+            "JANUSLY_API_SERVICE_TOKEN",
+            with_allowlist
+        ));
     }
 
     #[test]
     fn managed_secret_ref_uuid_validation() {
         let sample_id = uuid::Uuid::new_v4().to_string();
         let managed = credential_secret_ref(&sample_id);
-        assert_eq!(parse_credential_secret_ref(&managed), Some(sample_id.as_str()));
-        assert_eq!(parse_credential_secret_ref(&credential_secret_ref("not-a-uuid")), None);
+        assert_eq!(
+            parse_credential_secret_ref(&managed),
+            Some(sample_id.as_str())
+        );
+        assert_eq!(
+            parse_credential_secret_ref(&credential_secret_ref("not-a-uuid")),
+            None
+        );
         assert_eq!(parse_credential_secret_ref("MY_ENV_VAR"), None);
     }
 }

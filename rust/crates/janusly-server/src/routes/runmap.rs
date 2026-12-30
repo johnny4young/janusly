@@ -5,17 +5,17 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, SecondsFormat, Utc};
 use janusly_core::orgconfig::{
-    json_number, parse_tool_approval_policy, APPROVALS_REQUIRE_SECOND_PERSON_KEY,
-    TOOL_APPROVAL_POLICY_KEY,
+    APPROVALS_REQUIRE_SECOND_PERSON_KEY, TOOL_APPROVAL_POLICY_KEY, json_number,
+    parse_tool_approval_policy,
 };
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::runmap::{
-    accountable_for, actor_kind_of, approval_tool_name, by_deadline, can_decide,
-    excluded_for_policy, form_resumable, holds_write_lease, is_live_status, is_stuck, lane_step,
-    parse_absolute_instant, parse_day_start, step_timeout, tool_call_write_side, write_lease_view,
-    ActorNames, InboxEntry, ACTOR_AGENT, ACTOR_PERSON, DENIED_ERROR_PATH, DENIED_RUN_FAILS,
+    ACTOR_AGENT, ACTOR_PERSON, ActorNames, DENIED_ERROR_PATH, DENIED_RUN_FAILS, InboxEntry,
     JANUSLY_AI_ACTOR_ID, MAX_ACTIVITY_ENTRIES, MAX_LANE_EVENTS, MAX_PRIOR_STEPS,
-    RUN_ACTIVITY_ASK_ANSWER, RUN_ACTIVITY_MCP_CALL, TOOL_APPROVAL_ON_TIMEOUT,
+    RUN_ACTIVITY_ASK_ANSWER, RUN_ACTIVITY_MCP_CALL, TOOL_APPROVAL_ON_TIMEOUT, accountable_for,
+    actor_kind_of, approval_tool_name, by_deadline, can_decide, excluded_for_policy,
+    form_resumable, holds_write_lease, is_live_status, is_stuck, lane_step, parse_absolute_instant,
+    parse_day_start, step_timeout, tool_call_write_side, write_lease_view,
 };
 use janusly_core::wire::format_rfc3339_nano;
 use janusly_db::org_admin::{self as db_org, OrgMemberListRow};
@@ -23,14 +23,12 @@ use janusly_db::publish_requests as db_pub;
 use janusly_db::runmap::{self as db_rm, RunMapNodeRow, RunNodeCostRow};
 use janusly_db::runs as db_runs;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
 use crate::auth::{AuthContext, AuthResolver, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
-use crate::routes::{
-    agent_creator_excluded, authenticate_and_gate, query_first, query_pairs,
-};
+use crate::response::{OpResult, write_unversioned, write_versioned};
+use crate::routes::{agent_creator_excluded, authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
 const RUNS_READ_GATE: RouteGate = RouteGate {
@@ -45,7 +43,10 @@ const INBOX_GATE: RouteGate = RouteGate {
 /* ----------------------------- shared helpers ----------------------------- */
 
 fn is_person_mode(mode: Mode) -> bool {
-    matches!(mode, Mode::JanuslySession | Mode::Supabase | Mode::DevHeaders)
+    matches!(
+        mode,
+        Mode::JanuslySession | Mode::Supabase | Mode::DevHeaders
+    )
 }
 
 async fn grant(auth: &AuthResolver, ctx: &AuthContext) -> (HashSet<String>, bool) {
@@ -196,11 +197,7 @@ fn optional_str(s: &str) -> Value {
 }
 
 fn first_non_empty<'a>(values: &[&'a str]) -> &'a str {
-    values
-        .iter()
-        .copied()
-        .find(|s| !s.is_empty())
-        .unwrap_or("")
+    values.iter().copied().find(|s| !s.is_empty()).unwrap_or("")
 }
 
 /* ----------------------------- GET /[v1/]runs/{runId}/map ----------------------------- */
@@ -310,7 +307,9 @@ fn build_node_view(
             (!state.subworkflow.child_run_id.is_empty())
                 .then_some(state.subworkflow.child_run_id.as_str())
         })
-        .or_else(|| (!node.failed_child_run_id.is_empty()).then_some(node.failed_child_run_id.as_str()));
+        .or_else(|| {
+            (!node.failed_child_run_id.is_empty()).then_some(node.failed_child_run_id.as_str())
+        });
 
     let cost_usd = cost.map(|c| c.cost_usd).unwrap_or(0.0);
     let tokens = cost.map(|c| c.tokens).unwrap_or(0);
@@ -363,7 +362,12 @@ async fn run_map_core(state: &AppState, ctx: &AuthContext, run_id: &str) -> OpRe
     let run = match db_runs::get_run(pool, run_id, &ctx.org_id).await {
         Ok(Some(r)) => r,
         Ok(None) => {
-            return OpResult::error(StatusCode::NOT_FOUND, "run_not_found", "run not found", None);
+            return OpResult::error(
+                StatusCode::NOT_FOUND,
+                "run_not_found",
+                "run not found",
+                None,
+            );
         }
         Err(_) => return OpResult::internal_error(),
     };
@@ -670,7 +674,12 @@ async fn run_activity_core(state: &AppState, ctx: &AuthContext, run_id: &str) ->
     match db_rm::get_run_workflow_for_org(pool, &ctx.org_id, run_id).await {
         Ok(Some(_)) => {}
         Ok(None) => {
-            return OpResult::error(StatusCode::NOT_FOUND, "run_not_found", "run not found", None);
+            return OpResult::error(
+                StatusCode::NOT_FOUND,
+                "run_not_found",
+                "run not found",
+                None,
+            );
         }
         Err(_) => return OpResult::internal_error(),
     }
@@ -789,7 +798,10 @@ pub async fn get_run_activity_v1(
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    write_versioned(&request_id.0, run_activity_core(&state, &ctx, &run_id).await)
+    write_versioned(
+        &request_id.0,
+        run_activity_core(&state, &ctx, &run_id).await,
+    )
 }
 
 /* ---------------------------- GET /[v1/]needs-you ---------------------------- */
@@ -814,16 +826,18 @@ async fn needs_you_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> OpRes
     let (granted, decider) = grant(auth, ctx).await;
     let permissions = if decider { granted } else { HashSet::new() };
 
-    let second_person = if permissions.contains("workflows.write") || permissions.contains("agents.write") {
-        agent_creator_excluded(pool, &ctx.org_id).await
-    } else {
-        false
-    };
-    let approval_second_person = if permissions.contains("runs.start") || permissions.contains("recovery.write") {
-        load_approvals_require_second_person(pool, &ctx.org_id).await
-    } else {
-        false
-    };
+    let second_person =
+        if permissions.contains("workflows.write") || permissions.contains("agents.write") {
+            agent_creator_excluded(pool, &ctx.org_id).await
+        } else {
+            false
+        };
+    let approval_second_person =
+        if permissions.contains("runs.start") || permissions.contains("recovery.write") {
+            load_approvals_require_second_person(pool, &ctx.org_id).await
+        } else {
+            false
+        };
 
     let mut entries: Vec<InboxEntry> = Vec::new();
 
@@ -906,7 +920,12 @@ async fn needs_you_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> OpRes
                 row.requested_by != ctx.user_id
                     && now < row.expires_at
                     && (!second_person
-                        || !accountable_for(&ctx.user_id, &row.on_behalf_of, &row.drafted_by, &creators))
+                        || !accountable_for(
+                            &ctx.user_id,
+                            &row.on_behalf_of,
+                            &row.drafted_by,
+                            &creators,
+                        ))
             })
             .collect();
         if !open.is_empty() {
@@ -1084,19 +1103,13 @@ pub async fn get_needs_you_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &request_id.0,
-        INBOX_GATE,
-    )
-    .await
-    {
-        Ok(ctx) => ctx,
-        Err(resp) => return resp,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &request_id.0, INBOX_GATE)
+            .await
+        {
+            Ok(ctx) => ctx,
+            Err(resp) => return resp,
+        };
     write_unversioned(needs_you_core(&state, &ctx, &uri).await)
 }
 
@@ -1107,19 +1120,13 @@ pub async fn get_needs_you_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &request_id.0,
-        INBOX_GATE,
-    )
-    .await
-    {
-        Ok(ctx) => ctx,
-        Err(resp) => return resp,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &request_id.0, INBOX_GATE)
+            .await
+        {
+            Ok(ctx) => ctx,
+            Err(resp) => return resp,
+        };
     write_versioned(&request_id.0, needs_you_core(&state, &ctx, &uri).await)
 }
 

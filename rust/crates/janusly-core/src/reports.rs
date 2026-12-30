@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::drills::{RecoveryValidationBreakdown, RecoveryValidationReport};
@@ -185,14 +185,8 @@ pub fn build_run_explain_report(
     // Stable ascending sort by formatted RFC3339Nano string (matching Go insertion sort).
     let mut sorted: Vec<&RunExplainEvent> = events.iter().collect();
     sorted.sort_by(|a, b| {
-        let left = a
-            .created_at
-            .map(format_rfc3339_nano)
-            .unwrap_or_default();
-        let right = b
-            .created_at
-            .map(format_rfc3339_nano)
-            .unwrap_or_default();
+        let left = a.created_at.map(format_rfc3339_nano).unwrap_or_default();
+        let right = b.created_at.map(format_rfc3339_nano).unwrap_or_default();
         left.cmp(&right)
     });
     let truncated = sorted.len() > RUN_EXPLAIN_TIMELINE_CAP;
@@ -258,9 +252,9 @@ pub fn build_run_explain_report(
     };
 
     let next_action = if is_failure {
-        root_cause_owner
-            .and_then(next_action_for_owner)
-            .unwrap_or("Inspect the run timeline and node state for the failure cause, then iterate.")
+        root_cause_owner.and_then(next_action_for_owner).unwrap_or(
+            "Inspect the run timeline and node state for the failure cause, then iterate.",
+        )
     } else {
         "Run succeeded — no operator action required."
     };
@@ -295,7 +289,10 @@ pub fn render_run_explain_markdown(report: &Value) -> String {
     let generated_at = report["generatedAt"].as_str().unwrap_or("");
 
     let mut lines: Vec<String> = Vec::new();
-    lines.push(format!("# Run Explain Report — {}", markdown_escape(run_id)));
+    lines.push(format!(
+        "# Run Explain Report — {}",
+        markdown_escape(run_id)
+    ));
     lines.push(String::new());
     lines.push(format!("> Generated {generated_at}"));
     lines.push(String::new());
@@ -397,7 +394,10 @@ pub fn render_run_explain_markdown(report: &Value) -> String {
 
     lines.push("## Suggested fix".to_owned());
     if let Some(fix) = report["suggestedFix"].as_object() {
-        lines.push(format!("- **Mode:** {}", format_canonical_value(&fix["mode"])));
+        lines.push(format!(
+            "- **Mode:** {}",
+            format_canonical_value(&fix["mode"])
+        ));
         lines.push(format!(
             "- **Approach:** {}",
             format_canonical_value(&fix["topApproachLabel"])
@@ -612,7 +612,11 @@ pub fn build_recovery_validation_markdown(
     );
 
     out.push_str("## Resolution ownership\n\n");
-    let _ = writeln!(out, "- **Operator-resolved**: {}", report.resolution.operator);
+    let _ = writeln!(
+        out,
+        "- **Operator-resolved**: {}",
+        report.resolution.operator
+    );
     let _ = writeln!(out, "- **Automated**: {}", report.resolution.automated);
     let _ = writeln!(out, "- **Unknown actor**: {}", report.resolution.unknown);
     let _ = writeln!(
@@ -655,7 +659,9 @@ pub fn build_recovery_validation_markdown(
     out.push_str("- Recovery requires an immutable terminal impact event; enqueueing a replay is not recovery.\n");
     out.push_str("- Recovery rate uses completed outcomes only: recovered / (recovered + accepted loss). Pending, incomplete, and missing evidence remain visible but stay out of that denominator.\n");
     out.push_str("- Recovery-time statistics use verified recovered outcomes only; accepted loss is not recovery-time evidence.\n");
-    out.push_str("- Operator intervention excludes completed outcomes whose actor cannot be identified.\n");
+    out.push_str(
+        "- Operator intervention excludes completed outcomes whose actor cannot be identified.\n",
+    );
     out.push_str("- Partner recruitment, production onboarding time, and willingness-to-pay remain external validation evidence.\n");
     out
 }
@@ -760,7 +766,10 @@ pub fn render_evidence_markdown(report: &Value) -> String {
         let gap_after = report["auditTrailGapAfter"].as_u64().map(|n| n as usize);
         for (idx, row) in trail.iter().enumerate() {
             if gap_after == Some(idx) {
-                lines.push(format!("- … {} entries omitted …", total - trail.len() as i64));
+                lines.push(format!(
+                    "- … {} entries omitted …",
+                    total - trail.len() as i64
+                ));
             }
             lines.push(format!(
                 "- {} — **{}** {} `{}`",

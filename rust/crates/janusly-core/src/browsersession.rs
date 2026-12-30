@@ -1,5 +1,5 @@
-use http::header;
 use http::HeaderMap;
+use http::header;
 use serde::{Deserialize, Serialize};
 
 use crate::headers::BrowserHeadersPolicy;
@@ -61,11 +61,11 @@ pub fn read_session_id(ring: &SigningKeyRing, headers: &HeaderMap) -> Option<Str
     None
 }
 
-pub fn require_csrf(headers: &HeaderMap, policy: &BrowserHeadersPolicy) -> Result<(), &'static str> {
-    let csrf_ok = headers
-        .get(CSRF_HEADER)
-        .and_then(|v| v.to_str().ok())
-        == Some("1");
+pub fn require_csrf(
+    headers: &HeaderMap,
+    policy: &BrowserHeadersPolicy,
+) -> Result<(), &'static str> {
+    let csrf_ok = headers.get(CSRF_HEADER).and_then(|v| v.to_str().ok()) == Some("1");
     let origin_ok = headers
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
@@ -86,7 +86,10 @@ pub fn clear_cookie() -> String {
 }
 
 pub fn secure_cookie() -> bool {
-    match std::env::var("JANUSLY_SESSION_COOKIE_SECURE").ok().as_deref() {
+    match std::env::var("JANUSLY_SESSION_COOKIE_SECURE")
+        .ok()
+        .as_deref()
+    {
         Some("true") => return true,
         Some("false") => return false,
         _ => {}

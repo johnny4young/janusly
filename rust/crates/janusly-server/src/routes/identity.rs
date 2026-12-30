@@ -1,4 +1,4 @@
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
@@ -6,18 +6,18 @@ use chrono::Utc;
 use janusly_core::browsersession;
 use janusly_core::rbac::{Mode, Role};
 use janusly_db::auth as db_auth;
-use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::identity as db_id;
 use janusly_db::org_admin as db_org;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::auth::{check_session_csrf, AuthContext, AuthResolver, Identity, RouteGate};
-use crate::response::{write_identity_unauthorized, write_unversioned, OpResult};
+use crate::auth::{AuthContext, AuthResolver, Identity, RouteGate, check_session_csrf};
+use crate::response::{OpResult, write_identity_unauthorized, write_unversioned};
 use crate::routes::auth_context::build_auth_context;
-use crate::routes::members::invitation_lifecycle_lock_key;
 use crate::routes::authenticate_and_gate;
+use crate::routes::members::invitation_lifecycle_lock_key;
 use crate::{AppState, RequestId};
 
 const MAX_BODY_BYTES: usize = 1 << 20;
@@ -177,15 +177,15 @@ pub async fn post_browser_session_organization(
     };
 
     let ttl_seconds = (updated.expires_at - Utc::now()).num_seconds().max(1);
-    let Ok(token) =
-        browsersession::create_token(resolver.signing_keys(), &updated.id, ttl_seconds)
+    let Ok(token) = browsersession::create_token(resolver.signing_keys(), &updated.id, ttl_seconds)
     else {
         return write_unversioned(OpResult::internal_error());
     };
     let mut res = write_unversioned(OpResult::ok(&serde_json::json!({
         "organizationId": org_id,
     })));
-    if let Ok(cookie) = HeaderValue::from_str(&browsersession::session_cookie(&token, ttl_seconds)) {
+    if let Ok(cookie) = HeaderValue::from_str(&browsersession::session_cookie(&token, ttl_seconds))
+    {
         res.headers_mut().insert(header::SET_COOKIE, cookie);
     }
     res
@@ -350,12 +350,12 @@ pub async fn post_users_me(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(users_me_core(&state, &ctx, body).await)
 }
 
@@ -428,8 +428,7 @@ pub async fn post_accept_invitation(
         Ok(v) => v,
         Err(res) => return res,
     };
-    if identity.email.is_empty()
-        || !matches!(identity.mode, Mode::Supabase | Mode::JanuslySession)
+    if identity.email.is_empty() || !matches!(identity.mode, Mode::Supabase | Mode::JanuslySession)
     {
         return write_unversioned(OpResult::error(
             StatusCode::FORBIDDEN,

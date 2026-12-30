@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::agentclient::Capability;
@@ -1214,9 +1214,7 @@ pub fn parse_circuit_breaker_threshold(raw: &Value) -> Result<(i64, bool), Strin
             return validate_breaker_number(f);
         }
     }
-    Err(
-        "circuitBreaker: must be false, an integer 2..100, or {consecutiveFailures}".to_owned(),
-    )
+    Err("circuitBreaker: must be false, an integer 2..100, or {consecutiveFailures}".to_owned())
 }
 
 fn validate_breaker_number(value: f64) -> Result<(i64, bool), String> {
@@ -1274,7 +1272,8 @@ pub fn validate_recovery_contract(c: &RecoveryContract) -> Vec<String> {
     if c.version == "1" {
         if c.failure.semantic.mode != "disabled" {
             problems.push(
-                r#"failure.semantic.mode: contract v1 requires semantic mode "disabled""#.to_owned(),
+                r#"failure.semantic.mode: contract v1 requires semantic mode "disabled""#
+                    .to_owned(),
             );
         }
         if !c.failure.semantic.detectors.is_empty()
@@ -1341,7 +1340,10 @@ pub fn validate_recovery_contract(c: &RecoveryContract) -> Vec<String> {
             eff.kind.as_str(),
             "external_write" | "financial_mutation" | "notification" | "human_action"
         ) {
-            problems.push(format!("effects.{i}.kind: unknown effect kind {:?}", eff.kind));
+            problems.push(format!(
+                "effects.{i}.kind: unknown effect kind {:?}",
+                eff.kind
+            ));
         }
         if !matches!(
             eff.idempotency.as_str(),
@@ -1416,9 +1418,8 @@ pub fn validate_recovery_contract(c: &RecoveryContract) -> Vec<String> {
     if c.approval.production_mutation != "required"
         && c.approval.production_mutation != "autonomous_level_4"
     {
-        problems.push(
-            "approval.productionMutation: must be required or autonomous_level_4".to_owned(),
-        );
+        problems
+            .push("approval.productionMutation: must be required or autonomous_level_4".to_owned());
     }
 
     // Autonomy
@@ -1522,7 +1523,9 @@ fn validate_semantic_v2(sem: &RecoverySemanticFailure, ceiling: i64, problems: &
     for (i, det) in sem.detectors.iter().enumerate() {
         det_ids.push(det.id.clone());
         if det.id.is_empty() || det.id.len() > 200 {
-            problems.push(format!("failure.semantic.detectors.{i}.id: must be 1..200 chars"));
+            problems.push(format!(
+                "failure.semantic.detectors.{i}.id: must be 1..200 chars"
+            ));
         }
         if det.source_node_id.is_empty() || det.source_node_id.len() > 200 {
             problems.push(format!(
@@ -1573,12 +1576,12 @@ fn validate_semantic_v2(sem: &RecoverySemanticFailure, ceiling: i64, problems: &
         }
     }
     if has_duplicates(&det_ids) {
-        problems.push("failure.semantic.detectors: Semantic detector ids must be unique".to_owned());
+        problems
+            .push("failure.semantic.detectors: Semantic detector ids must be unique".to_owned());
     }
     if sem.evaluation_fixtures.len() < 2 || sem.evaluation_fixtures.len() > 50 {
-        problems.push(
-            "failure.semantic.evaluationFixtures: must declare 2..50 fixtures".to_owned(),
-        );
+        problems
+            .push("failure.semantic.evaluationFixtures: must declare 2..50 fixtures".to_owned());
     }
     let mut fix_ids = Vec::with_capacity(sem.evaluation_fixtures.len());
     for (i, fix) in sem.evaluation_fixtures.iter().enumerate() {
@@ -1922,13 +1925,7 @@ pub fn has_approval_ancestor(
             .push(edge.from.as_str());
     }
     let mut visiting = HashSet::new();
-    guarded_by_approval(
-        node_id,
-        &types_by_id,
-        &predecessors,
-        &mut visiting,
-        cache,
-    )
+    guarded_by_approval(node_id, &types_by_id, &predecessors, &mut visiting, cache)
 }
 
 fn guarded_by_approval<'a>(
@@ -2053,9 +2050,12 @@ fn join_covers_labels(config: &Map<String, Value>, labels: &[&str]) -> bool {
     let Some(sources) = config.get("sources").and_then(Value::as_object) else {
         return false;
     };
-    labels
-        .iter()
-        .all(|label| sources.get(*label).and_then(Value::as_str).is_some_and(|s| !s.is_empty()))
+    labels.iter().all(|label| {
+        sources
+            .get(*label)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    })
 }
 
 fn downstream_joins<'a>(wf: &'a Workflow, node_id: &str) -> Vec<&'a Node> {
@@ -2180,7 +2180,9 @@ struct PersistedSloBody {
     window_days: i64,
 }
 
-pub fn parse_persisted_workflow_slo(raw: Option<&str>) -> Result<Option<WorkflowSlo>, &'static str> {
+pub fn parse_persisted_workflow_slo(
+    raw: Option<&str>,
+) -> Result<Option<WorkflowSlo>, &'static str> {
     let Some(text) = raw else {
         return Ok(None);
     };
@@ -2359,7 +2361,8 @@ fn compute_reliability(signals: &HealthSignals) -> (i64, Value) {
     }
     let success_score = (signals.success_count as f64) / (signals.total_runs as f64) * 100.0;
     let dlq_penalty = ((signals.dlq_open_count * 5) as f64).min(30.0);
-    let retry_penalty = ((signals.retry_count as f64) / (signals.total_runs as f64) * 20.0).min(20.0);
+    let retry_penalty =
+        ((signals.retry_count as f64) / (signals.total_runs as f64) * 20.0).min(20.0);
     let score = (success_score - dlq_penalty - retry_penalty)
         .round()
         .max(0.0) as i64;
@@ -2424,7 +2427,10 @@ fn compute_latency(signals: &HealthSignals) -> (i64, Value) {
     let secs = format!("{:.1}", p95 / 1000.0);
     entry_json(
         score,
-        format!("p95 run duration {secs}s across {} runs.", signals.total_runs),
+        format!(
+            "p95 run duration {secs}s across {} runs.",
+            signals.total_runs
+        ),
         "latency.summary",
         Some(json!({
             "seconds": secs,
@@ -2551,10 +2557,7 @@ fn band_score(value: f64, low_input: f64, high_input: f64) -> i64 {
 
 pub fn parse_integer_number(raw: &str) -> Option<i32> {
     let val = raw.parse::<f64>().ok()?;
-    if !val.is_finite()
-        || val.trunc() != val
-        || val < (i32::MIN as f64)
-        || val > (i32::MAX as f64)
+    if !val.is_finite() || val.trunc() != val || val < (i32::MIN as f64) || val > (i32::MAX as f64)
     {
         return None;
     }
@@ -2812,7 +2815,11 @@ fn pure_step(node: &Node) -> bool {
         return false;
     }
     if node.node_type == "tool" {
-        let name = node.config.get("tool").and_then(Value::as_str).unwrap_or("");
+        let name = node
+            .config
+            .get("tool")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         return is_pure_tool(name);
     }
     is_logic_node_type(&node.node_type) || is_person_node_type(&node.node_type)
@@ -2861,9 +2868,8 @@ pub fn compute_shrinks(live: &Workflow, draft: &Workflow) -> PublishShrink {
         let next = drafted.get(node.id.as_str()).copied();
         if is_trigger_node_type(&node.node_type) {
             live_triggers.insert(node.id.as_str());
-            let unchanged = next.is_some_and(|n| {
-                n.node_type == node.node_type && n.config == node.config
-            });
+            let unchanged =
+                next.is_some_and(|n| n.node_type == node.node_type && n.config == node.config);
             if !unchanged {
                 shrink.triggers_changed.push(node.id.clone());
             }
@@ -2872,8 +2878,8 @@ pub fn compute_shrinks(live: &Workflow, draft: &Workflow) -> PublishShrink {
         fn tool_of(n: &Node) -> &str {
             n.config.get("tool").and_then(Value::as_str).unwrap_or("")
         }
-        let unchanged = next
-            .is_some_and(|n| n.node_type == node.node_type && tool_of(n) == tool_of(node));
+        let unchanged =
+            next.is_some_and(|n| n.node_type == node.node_type && tool_of(n) == tool_of(node));
         if !unchanged {
             shrink.steps_removed.push(node.id.clone());
         }
@@ -2885,10 +2891,7 @@ pub fn compute_shrinks(live: &Workflow, draft: &Workflow) -> PublishShrink {
     }
     if let Some(ref live_outputs) = live.outputs {
         for key in live_outputs.keys() {
-            let kept = draft
-                .outputs
-                .as_ref()
-                .is_some_and(|d| d.contains_key(key));
+            let kept = draft.outputs.as_ref().is_some_and(|d| d.contains_key(key));
             if !kept {
                 shrink.outputs_removed.push(key.clone());
             }
@@ -3124,7 +3127,8 @@ mod tests {
         assert_eq!(wf.nodes.len(), 1);
         assert_eq!(wf.edges.len(), 0);
 
-        let with_null = br#"{"nodes":[{"id":"a","type":"noop","label":null,"config":{}}],"edges":[]}"#;
+        let with_null =
+            br#"{"nodes":[{"id":"a","type":"noop","label":null,"config":{}}],"edges":[]}"#;
         let issues = parse_workflow(with_null).unwrap_err();
         assert_eq!(issues[0].code, CODE_INVALID_CONTRACT);
         assert!(issues[0].message.contains("nodes.0.label"));
@@ -3243,13 +3247,14 @@ mod tests {
             WriteGateResult::BlockedByConsent
         );
         assert_eq!(
-            MCP_WRITE_GATE
-                .check(&env_on, &|_| true)
-                .with_ceiling(false),
+            MCP_WRITE_GATE.check(&env_on, &|_| true).with_ceiling(false),
             WriteGateResult::BlockedByCeiling
         );
         let perms = parse_permission_ceiling("runs.start,runs.cancel,runs.read").unwrap();
-        assert_eq!(mcp_write_tools(&perms, None), vec!["runs.cancel", "runs.start"]);
+        assert_eq!(
+            mcp_write_tools(&perms, None),
+            vec!["runs.cancel", "runs.start"]
+        );
         assert!(parse_permission_ceiling("runs.read,made.up").is_err());
     }
 }

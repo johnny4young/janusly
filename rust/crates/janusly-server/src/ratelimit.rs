@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use janusly_core::wire::format_millis_utc;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::ratelimit as db_rl;
 use janusly_db::trigger_ingest as db_ti;
 use serde::Serialize;

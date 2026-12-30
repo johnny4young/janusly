@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use serde_json::value::RawValue;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 
@@ -491,13 +491,11 @@ pub async fn get_dead_letter_run_id(
     org_id: &str,
     dead_letter_id: &str,
 ) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT run_id FROM dead_letters WHERE org_id = $1 AND id = $2",
-    )
-    .bind(org_id)
-    .bind(dead_letter_id)
-    .fetch_optional(pool)
-    .await
+    sqlx::query_scalar::<_, String>("SELECT run_id FROM dead_letters WHERE org_id = $1 AND id = $2")
+        .bind(org_id)
+        .bind(dead_letter_id)
+        .fetch_optional(pool)
+        .await
 }
 
 pub async fn workflow_exists_in_org(

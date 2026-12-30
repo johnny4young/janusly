@@ -5,40 +5,38 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use http::Method;
 use janusly_core::ai::{
-    accepts_effort, bounded_experiment_text, compact_ai_message, compute_cost_usd,
-    default_memory_retention_days, embedding_endpoint, get_model_price, is_memory_kind,
-    is_truncated_stop_reason, normalize_model_id, prepare_memory_text, redact_string,
-    refusal_ai_error, safe_memory_metadata, score_output_non_llm, token_overlap,
-    truncated_ai_error, valid_embedding_model, validate_embedding, validated_provider_usage,
-    vector_literal, wins_beyond_chance, AiError, AiErrorBilling, AiUsage, CallContext, ExperimentArm,
-    ExperimentExample, ExperimentSideSummary, ExperimentSummary, GenerateTextInput,
-    GenerateTextResult, DEFAULT_MODEL, EMBEDDING_DIMENSION, EMBEDDING_RESPONSE_MAX_BYTES,
-    EXPERIMENT_JUDGE_MAX_OUTPUT_UNITS, EXPERIMENT_MAX_ARM_OUTPUT_BYTES,
-    EXPERIMENT_MAX_ARM_OUTPUT_UNITS, EXPERIMENT_MAX_EXAMPLES_PER_RUN,
-    EXPERIMENT_MAX_EXAMPLE_INPUT_BYTES, EXPERIMENT_MAX_EXPECTED_BYTES,
-    EXPERIMENT_MAX_JUDGE_OUTPUT_BYTES, EXPERIMENT_MAX_META_BYTES,
+    AiError, AiErrorBilling, AiUsage, CallContext, DEFAULT_MODEL, EMBEDDING_DIMENSION,
+    EMBEDDING_RESPONSE_MAX_BYTES, EXPERIMENT_JUDGE_MAX_OUTPUT_UNITS,
+    EXPERIMENT_MAX_ARM_OUTPUT_BYTES, EXPERIMENT_MAX_ARM_OUTPUT_UNITS,
+    EXPERIMENT_MAX_EXAMPLE_INPUT_BYTES, EXPERIMENT_MAX_EXAMPLES_PER_RUN,
+    EXPERIMENT_MAX_EXPECTED_BYTES, EXPERIMENT_MAX_JUDGE_OUTPUT_BYTES, EXPERIMENT_MAX_META_BYTES,
     EXPERIMENT_MAX_SYSTEM_PROMPT_BYTES, EXPERIMENT_MIN_EXAMPLES, EXPERIMENT_MIN_SCORE_DELTA,
-    MAX_MODEL_ID_BYTES, MEMORY_TEXT_MAX_BYTES, PROVIDER_RESPONSE_MAX_BYTES, STOP_REASON_REFUSAL,
+    ExperimentArm, ExperimentExample, ExperimentSideSummary, ExperimentSummary, GenerateTextInput,
+    GenerateTextResult, MAX_MODEL_ID_BYTES, MEMORY_TEXT_MAX_BYTES, PROVIDER_RESPONSE_MAX_BYTES,
+    STOP_REASON_REFUSAL, accepts_effort, bounded_experiment_text, compact_ai_message,
+    compute_cost_usd, default_memory_retention_days, embedding_endpoint, get_model_price,
+    is_memory_kind, is_truncated_stop_reason, normalize_model_id, prepare_memory_text,
+    redact_string, refusal_ai_error, safe_memory_metadata, score_output_non_llm, token_overlap,
+    truncated_ai_error, valid_embedding_model, validate_embedding, validated_provider_usage,
+    vector_literal, wins_beyond_chance,
 };
 use janusly_core::evidence::scrub_guidance_secrets;
 use janusly_core::orgconfig::{get_definition, resolve_one};
-use janusly_core::prompts::{validate_prompt_name, PromptVariable};
-use janusly_db::ai_ops::{
-    self as db_ai, NewMemoryEntry, NewUsageEvent,
-};
+use janusly_core::prompts::{PromptVariable, validate_prompt_name};
+use janusly_db::ai_ops::{self as db_ai, NewMemoryEntry, NewUsageEvent};
 use janusly_db::billing as db_bill;
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::prompts::get_prompt_by_name;
 use janusly_db::workflow_meta as db_meta;
 use regex::Regex;
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
-use crate::outbound_http::{fetch_http_target, FetchOptions};
+use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::ratelimit::{RateLimitOptions, RateLimiter};
 
 const COMPLETION_PROVIDER: &str = "anthropic";
@@ -194,7 +192,10 @@ impl AnthropicClient {
             if input.cache_system_prompt {
                 block.insert("cache_control".to_owned(), json!({ "type": "ephemeral" }));
             }
-            body.insert("system".to_owned(), Value::Array(vec![Value::Object(block)]));
+            body.insert(
+                "system".to_owned(),
+                Value::Array(vec![Value::Object(block)]),
+            );
         }
 
         let base = if self.cfg.base_url.is_empty() {
@@ -243,10 +244,7 @@ impl AnthropicClient {
                         }
                     } else {
                         let classified = classify_http_status(status.as_u16(), &raw_body);
-                        let retryable = matches!(
-                            status.as_u16(),
-                            408 | 409 | 429 | 500..=599
-                        );
+                        let retryable = matches!(status.as_u16(), 408 | 409 | 429 | 500..=599);
                         last_err = Some(classified);
                         if retryable && attempt + 1 < max_attempts {
                             let delay_ms = (250u64 << attempt.min(4)).min(4_000);
@@ -358,7 +356,10 @@ impl AnthropicClient {
 
         let stop_reason = msg.stop_reason.unwrap_or_default();
         if stop_reason == STOP_REASON_REFUSAL {
-            let cat = msg.stop_details.as_ref().and_then(|d| d.category.as_deref());
+            let cat = msg
+                .stop_details
+                .as_ref()
+                .and_then(|d| d.category.as_deref());
             let classified = attach_billing(refusal_ai_error(cat));
             record_llm_usage(
                 pool,
@@ -378,8 +379,7 @@ impl AnthropicClient {
 
         let truncated = is_truncated_stop_reason(&stop_reason);
         if truncated
-            && (input.response_format.trim().eq_ignore_ascii_case("json")
-                || text.trim().is_empty())
+            && (input.response_format.trim().eq_ignore_ascii_case("json") || text.trim().is_empty())
         {
             let classified =
                 attach_billing(truncated_ai_error(&stop_reason, max_output, tenant_limited));
@@ -541,9 +541,8 @@ async fn record_llm_usage(
     }
     let quantity = usage.map(|u| u.total_tokens).unwrap_or(0);
     let cached = usage.and_then(|u| (u.cached_input_tokens > 0).then_some(u.cached_input_tokens));
-    let created = usage.and_then(|u| {
-        (u.cache_creation_input_tokens > 0).then_some(u.cache_creation_input_tokens)
-    });
+    let created = usage
+        .and_then(|u| (u.cache_creation_input_tokens > 0).then_some(u.cache_creation_input_tokens));
     let metadata = json!({
         "provider": provider,
         "model": model,
@@ -679,11 +678,8 @@ async fn resolve_ai_config_inner(
             .unwrap_or("")
             .to_owned()
     };
-    let get_int = |k: &str| -> i32 {
-        map.get(k)
-            .and_then(|(v, _)| v.as_f64())
-            .unwrap_or(0.0) as i32
-    };
+    let get_int =
+        |k: &str| -> i32 { map.get(k).and_then(|(v, _)| v.as_f64()).unwrap_or(0.0) as i32 };
 
     let model = get_str("ai.anthropic.model");
     let mut cfg = AiClientConfig {
@@ -1322,7 +1318,10 @@ pub async fn memory_recall(pool: &PgPool, input: MemoryRecallInput) -> Vec<Recal
         if row.content.len() > MEMORY_TEXT_MAX_BYTES {
             continue;
         }
-        let content = redact_string(&scrub_guidance_secrets(&row.content), &input.redacted_values);
+        let content = redact_string(
+            &scrub_guidance_secrets(&row.content),
+            &input.redacted_values,
+        );
         let safe_meta_str = safe_memory_metadata(&row.metadata.0, &input.redacted_values);
         let metadata = serde_json::from_str::<Value>(&safe_meta_str)
             .ok()
@@ -1384,10 +1383,9 @@ pub async fn resolve_prompt_template(
     supplied: &HashMap<String, String>,
 ) -> Result<String, String> {
     validate_prompt_name(name)?;
-    let Some((prompt, active)) =
-        db_ai::resolve_prompt_version_by_name(pool, org_id, name, version)
-            .await
-            .map_err(|e| e.to_string())?
+    let Some((prompt, active)) = db_ai::resolve_prompt_version_by_name(pool, org_id, name, version)
+        .await
+        .map_err(|e| e.to_string())?
     else {
         return Err("prompt not found".to_owned());
     };
@@ -1465,18 +1463,18 @@ fn expand_includes_rec<'a>(
                 return Err(format!("include cycle through prompt {name:?}"));
             }
             stack.insert(included.id.clone());
-            let active = match db_ai::resolve_active_prompt_version(pool, org_id, &included.id).await
-            {
-                Ok(Some(v)) => v,
-                Ok(None) => {
-                    stack.remove(&included.id);
-                    return Err(format!("include {name:?}: prompt not found"));
-                }
-                Err(e) => {
-                    stack.remove(&included.id);
-                    return Err(e.to_string());
-                }
-            };
+            let active =
+                match db_ai::resolve_active_prompt_version(pool, org_id, &included.id).await {
+                    Ok(Some(v)) => v,
+                    Ok(None) => {
+                        stack.remove(&included.id);
+                        return Err(format!("include {name:?}: prompt not found"));
+                    }
+                    Err(e) => {
+                        stack.remove(&included.id);
+                        return Err(e.to_string());
+                    }
+                };
             let nested = expand_includes_rec(
                 pool,
                 org_id,
@@ -1517,13 +1515,17 @@ fn substitute_prompt_variables(
     let declared: Vec<PromptVariable> = if trimmed.is_empty() {
         Vec::new()
     } else {
-        serde_json::from_str(trimmed).map_err(|e| format!("stored prompt variables are invalid: {e}"))?
+        serde_json::from_str(trimmed)
+            .map_err(|e| format!("stored prompt variables are invalid: {e}"))?
     };
     let mut by_name: HashMap<String, &PromptVariable> = HashMap::with_capacity(declared.len());
     for var in &declared {
         by_name.insert(var.name.clone(), var);
         if var.required && !supplied.contains_key(&var.name) && var.default.is_empty() {
-            return Err(format!("required prompt variable {:?} was not supplied", var.name));
+            return Err(format!(
+                "required prompt variable {:?} was not supplied",
+                var.name
+            ));
         }
     }
     let matches: Vec<(usize, usize, String)> = VAR_RE
@@ -1665,9 +1667,7 @@ async fn run_experiment_arm(
         );
     }
     if !system_ext.trim().is_empty() {
-        system = format!(
-            "{system_ext}\n\nNON-OVERRIDABLE JANUSLY EXPERIMENT POLICY:\n{system}"
-        );
+        system = format!("{system_ext}\n\nNON-OVERRIDABLE JANUSLY EXPERIMENT POLICY:\n{system}");
     }
     match guarded_experiment_call(
         pool,

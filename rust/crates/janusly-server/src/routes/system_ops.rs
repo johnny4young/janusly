@@ -3,37 +3,37 @@ use std::io::Write;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration as ChronoDuration, Utc};
-use flate2::write::GzEncoder;
 use flate2::Compression;
+use flate2::write::GzEncoder;
 use janusly_core::orgconfig::{ai_provider_configured, get_definition, resolve_one};
 use janusly_core::rbac::Role;
-use janusly_core::signature::{normalize_json, SignatureContext};
+use janusly_core::signature::{SignatureContext, normalize_json};
 use janusly_core::system_ops::{
+    BulkDlqIdsError, CLOSE_REASON_MAX_RUNES, CLUSTER_MEMBERS_MAX_LIMIT,
+    TRIGGER_EVENTS_DEFAULT_LIMIT, TRIGGER_EVENTS_MAX_LIMIT, WORKER_STALE_AFTER_SECS,
     classify_worker_fleet_status, etag_matches_if_none_match, negotiate_encoding,
     parse_positive_int_clamped, project_trigger_event_preview,
     resolve_maintenance_queue_lag_warn_seconds, resolve_queue_lag_warn_seconds, strong_etag,
-    validate_bulk_dlq_ids, validate_close_reason, BulkDlqIdsError, CLOSE_REASON_MAX_RUNES,
-    CLUSTER_MEMBERS_MAX_LIMIT, TRIGGER_EVENTS_DEFAULT_LIMIT, TRIGGER_EVENTS_MAX_LIMIT,
-    WORKER_STALE_AFTER_SECS,
+    validate_bulk_dlq_ids, validate_close_reason,
 };
 use janusly_core::wire::format_millis_utc;
-use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::recovery as db_rec;
 use janusly_db::system_ops as db_sys;
 use janusly_db::workflow_meta as db_meta;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -63,8 +63,10 @@ const AUTH_ONLY_GATE: RouteGate = RouteGate {
     permission: None,
 };
 
-const OPENAPI_BYTES: &[u8] =
-    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../contract/openapi.json"));
+const OPENAPI_BYTES: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../contract/openapi.json"
+));
 
 static OPENAPI_ETAG: OnceLock<String> = OnceLock::new();
 static OPENAPI_GZIP: OnceLock<(Vec<u8>, String)> = OnceLock::new();
@@ -164,19 +166,13 @@ pub async fn get_system_queue(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let _ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        ADMIN_SYSTEM_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let _ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, ADMIN_SYSTEM_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(resolver) = state.auth.as_ref() else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -206,19 +202,13 @@ pub async fn get_system_workers(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let _ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        ADMIN_SYSTEM_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let _ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, ADMIN_SYSTEM_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(resolver) = state.auth.as_ref() else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -274,7 +264,10 @@ pub async fn get_public_health(State(state): State<AppState>) -> Response<Body> 
     .unwrap_or_else(|_| b"{}".to_vec());
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )
         .body(Body::from(body))
         .expect("health response")
 }
@@ -286,19 +279,13 @@ pub async fn get_system_rate_limiter(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let _ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        ADMIN_SYSTEM_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let _ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, ADMIN_SYSTEM_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let admin = state
         .limiter
         .as_ref()
@@ -310,7 +297,10 @@ pub async fn get_system_rate_limiter(
     let body = serde_json::to_vec(&admin).unwrap_or_else(|_| b"{}".to_vec());
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )
         .body(Body::from(body))
         .expect("rate limiter response")
 }
@@ -322,15 +312,8 @@ pub async fn get_dlq_cluster_members(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        DLQ_READ_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_READ_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,
@@ -365,21 +348,19 @@ pub async fn get_dlq_cluster_members(
         limit = n;
     }
     let since = Utc::now() - ChronoDuration::days(window_days as i64);
-    let rows = match db_sys::list_open_dead_letter_cluster_members(
-        resolver.pool(),
-        &ctx.org_id,
-        since,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return write_unversioned(OpResult::internal_error()),
-    };
+    let rows =
+        match db_sys::list_open_dead_letter_cluster_members(resolver.pool(), &ctx.org_id, since)
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return write_unversioned(OpResult::internal_error()),
+        };
 
     let mut matched: Vec<String> = Vec::with_capacity(limit);
     let mut total: usize = 0;
     for row in rows {
-        let (node_type, tool_name) = extract_node_type_and_tool(row.node_json.as_ref().map(|j| j.0.get()));
+        let (node_type, tool_name) =
+            extract_node_type_and_tool(row.node_json.as_ref().map(|j| j.0.get()));
         let result = normalize_json(
             row.error_json.as_ref().map(|j| j.0.get()),
             SignatureContext {
@@ -564,11 +545,11 @@ async fn resolve_dead_letter_core(pool: &PgPool, ctx: &AuthContext, body: Body) 
         Ok(tx) => tx,
         Err(_) => return OpResult::internal_error(),
     };
-    let affected = match db_sys::mark_dead_letter_resolved_tx(&mut tx, &ctx.org_id, &parsed.id).await
-    {
-        Ok(n) => n,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let affected =
+        match db_sys::mark_dead_letter_resolved_tx(&mut tx, &ctx.org_id, &parsed.id).await {
+            Ok(n) => n,
+            Err(_) => return OpResult::internal_error(),
+        };
     if affected > 0 {
         let actor = if ctx.user_id.is_empty() {
             None
@@ -847,11 +828,11 @@ async fn list_workflow_trigger_events_core(
         }
         Err(_) => return OpResult::internal_error(),
     }
-    let rows = match db_sys::list_workflow_trigger_events(pool, &ctx.org_id, workflow_id, limit).await
-    {
-        Ok(r) => r,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let rows =
+        match db_sys::list_workflow_trigger_events(pool, &ctx.org_id, workflow_id, limit).await {
+            Ok(r) => r,
+            Err(_) => return OpResult::internal_error(),
+        };
     let events: Vec<Value> = rows
         .into_iter()
         .map(|row| {
@@ -975,7 +956,10 @@ pub async fn serve_openapi(method: Method, headers: HeaderMap) -> Response<Body>
 
     let mut builder = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )
         .header(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     if let Ok(hv) = HeaderValue::from_str(etag) {
         builder = builder.header(header::ETAG, hv);
@@ -990,9 +974,7 @@ pub async fn serve_openapi(method: Method, headers: HeaderMap) -> Response<Body>
     } else {
         Body::from(body_bytes)
     };
-    builder
-        .body(body)
-        .expect("200 openapi response must build")
+    builder.body(body).expect("200 openapi response must build")
 }
 
 pub async fn get_ai_health(
@@ -1002,15 +984,8 @@ pub async fn get_ai_health(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AUTH_ONLY_GATE,
-    )
-    .await
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTH_ONLY_GATE)
+        .await
     {
         Ok(c) => c,
         Err(res) => return res,

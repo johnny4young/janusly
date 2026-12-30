@@ -1,37 +1,37 @@
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use janusly_core::hookwire::short_org_hash;
 use janusly_core::productsurface::get_solution_pack;
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::runstart::{
-    dead_letter_signature, fix_applies_to_member, workflows_exact_equal,
-    LoopReplayConfirmationError, REPLAY_LAB_OVERRIDE_MAX_BYTES,
+    LoopReplayConfirmationError, REPLAY_LAB_OVERRIDE_MAX_BYTES, dead_letter_signature,
+    fix_applies_to_member, workflows_exact_equal,
 };
-use janusly_core::workflow::{parse_workflow, Workflow};
+use janusly_core::workflow::{Workflow, parse_workflow};
 use janusly_core::workflow_validate::{
-    validate_workflow, validate_workflow_draft, CODE_NODE_TYPE_NOT_EXECUTABLE,
+    CODE_NODE_TYPE_NOT_EXECUTABLE, validate_workflow, validate_workflow_draft,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::run_lifecycle as db_rl;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::ai_runtime::resolve_ai_config;
 use crate::auth::{AuthContext, RouteGate};
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::authenticate_and_gate;
 use crate::run_engine::{
+    RecoveryDrillSource, RedriveError, RedriveOptions, ReplayLabError, ValidateFixError,
     check_loop_replay, redrive_dead_letter_with_options, redrive_run_node_with_options,
     replay_dead_letter_as_validation_with_playbook, replay_run_as_validation,
     replay_run_as_validation_fork, run_runtime_failure_drill, run_stalled_node_drill,
-    scan_org_for_healing, start_sandbox_run, verify_playbook_replay_claim, RecoveryDrillSource,
-    RedriveError, RedriveOptions, ReplayLabError, ValidateFixError,
+    scan_org_for_healing, start_sandbox_run, verify_playbook_replay_claim,
 };
 use crate::{AppState, RequestId};
 
@@ -356,7 +356,10 @@ async fn dlq_replay_core(state: &AppState, ctx: &AuthContext, body: Body) -> OpR
                     return OpResult::error(
                         StatusCode::BAD_REQUEST,
                         "dlq_workflow_schema_invalid",
-                        format!("suggestedWorkflow failed schema validation: {}", issue.message),
+                        format!(
+                            "suggestedWorkflow failed schema validation: {}",
+                            issue.message
+                        ),
                         Some(params),
                     );
                 }
@@ -462,12 +465,12 @@ pub async fn dlq_replay_unversioned(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(dlq_replay_core(&state, &ctx, body).await)
 }
 
@@ -479,12 +482,12 @@ pub async fn dlq_replay_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_versioned(&req_id, dlq_replay_core(&state, &ctx, body).await)
 }
 
@@ -509,12 +512,12 @@ pub async fn dlq_redrive_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_versioned(&req_id, OpResult::internal_error());
     };
@@ -648,16 +651,20 @@ async fn runs_redrive_core(state: &AppState, ctx: &AuthContext, body: Body) -> O
         );
     }
 
-    let dlq_id =
-        match db_rl::find_open_dead_letter_for_node(pool, &ctx.org_id, &parsed.run_id, &parsed.node_id)
-            .await
-        {
-            Ok(Some(id)) => id,
-            Ok(None) => {
-                return OpResult::error(StatusCode::NOT_FOUND, "dlq_not_found", "Not found", None);
-            }
-            Err(_) => return OpResult::internal_error(),
-        };
+    let dlq_id = match db_rl::find_open_dead_letter_for_node(
+        pool,
+        &ctx.org_id,
+        &parsed.run_id,
+        &parsed.node_id,
+    )
+    .await
+    {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return OpResult::error(StatusCode::NOT_FOUND, "dlq_not_found", "Not found", None);
+        }
+        Err(_) => return OpResult::internal_error(),
+    };
 
     match redrive_dead_letter_with_options(
         pool,
@@ -706,12 +713,12 @@ pub async fn runs_redrive_unversioned(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(runs_redrive_core(&state, &ctx, body).await)
 }
 
@@ -723,12 +730,12 @@ pub async fn runs_redrive_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_versioned(&req_id, runs_redrive_core(&state, &ctx, body).await)
 }
 
@@ -1009,12 +1016,12 @@ pub async fn post_bulk_replay(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -1119,12 +1126,12 @@ pub async fn post_cluster_apply(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, DLQ_REPLAY_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -1266,7 +1273,11 @@ pub async fn post_cluster_apply(
             actor: actor.clone(),
             ..Default::default()
         };
-        if fix_applies_to_member(fix.as_ref(), Some(item.workflow_json.0.get()), &item.node_id) {
+        if fix_applies_to_member(
+            fix.as_ref(),
+            Some(item.workflow_json.0.get()),
+            &item.node_id,
+        ) {
             opts.fix_workflow_json = fix_val.clone();
             if has_claim && id == &parsed.recovery_playbook_dead_letter_id {
                 opts.playbook_id = parsed.recovery_playbook_id.clone();
@@ -1401,12 +1412,12 @@ pub async fn post_replay_lab(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -1439,7 +1450,14 @@ pub async fn post_replay_lab(
         ));
     }
 
-    let run = match lab_source(pool, &ctx.org_id, &parsed.source_run_id, "runs_source_run_not_found").await {
+    let run = match lab_source(
+        pool,
+        &ctx.org_id,
+        &parsed.source_run_id,
+        "runs_source_run_not_found",
+    )
+    .await
+    {
         Ok(r) => r,
         Err(res) => return write_unversioned(res),
     };
@@ -1560,12 +1578,12 @@ pub async fn post_replay_lab_fork(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE).await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_START_GATE)
+        .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -1879,7 +1897,8 @@ pub async fn post_auto_healing_decide(
         .and_then(|raw| serde_json::from_str::<Value>(raw.0.get()).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
-    let fixed = patched_dead_letter_snapshot(pool, &ctx.org_id, &row.dead_letter_id, &patch_map).await;
+    let fixed =
+        patched_dead_letter_snapshot(pool, &ctx.org_id, &row.dead_letter_id, &patch_map).await;
     let redrive_opts = RedriveOptions {
         fix_workflow_json: fixed.clone(),
         validation_run_id: row.validation_run_id.clone().unwrap_or_default(),
@@ -1896,16 +1915,10 @@ pub async fn post_auto_healing_decide(
         return write_unversioned(loop_replay_confirm_error(&confirm));
     }
 
-    let updated = db_rl::decide_auto_healing_run(
-        pool,
-        &ctx.org_id,
-        &row.id,
-        "applied",
-        &ctx.user_id,
-        None,
-    )
-    .await
-    .unwrap_or(0);
+    let updated =
+        db_rl::decide_auto_healing_run(pool, &ctx.org_id, &row.id, "applied", &ctx.user_id, None)
+            .await
+            .unwrap_or(0);
     if updated == 0 {
         return write_unversioned(OpResult::error(
             StatusCode::CONFLICT,
@@ -1953,19 +1966,13 @@ pub async fn post_auto_healing_scan(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        AUTOHEAL_SCAN_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUTOHEAL_SCAN_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -2017,19 +2024,13 @@ pub async fn post_solution_pack_sample_run(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        PACKS_INSTALL_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PACKS_INSTALL_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_unversioned(OpResult::internal_error());
     };
@@ -2122,19 +2123,13 @@ pub async fn post_solution_pack_inject_failure(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        PACKS_INSTALL_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PACKS_INSTALL_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     let Some(pool) = state.auth.as_ref().map(|a| a.pool()) else {
         return write_unversioned(OpResult::internal_error());
     };

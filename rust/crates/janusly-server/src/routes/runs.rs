@@ -2,9 +2,9 @@ use axum::body::Body;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{Duration, Utc};
-use janusly_core::rbac::{public_run_event_actor_id, run_event_actor_kind_of, Role};
+use janusly_core::rbac::{Role, public_run_event_actor_id, run_event_actor_kind_of};
 use janusly_core::wire::{
-    format_millis_utc, format_rfc3339_nano, parse_events_cursor, raw_or_null, BEFORE_ID_SENTINEL,
+    BEFORE_ID_SENTINEL, format_millis_utc, format_rfc3339_nano, parse_events_cursor, raw_or_null,
 };
 use janusly_db::runs::{self as db_runs, RunRow, RunSummaryRow};
 use serde::Serialize;
@@ -12,7 +12,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -121,7 +121,9 @@ pub async fn get_run_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE)
+        .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -135,7 +137,9 @@ pub async fn get_run_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE)
+        .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -149,7 +153,9 @@ pub async fn list_runs_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE)
+        .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -163,7 +169,9 @@ pub async fn list_runs_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE).await {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, RUNS_READ_GATE)
+        .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };

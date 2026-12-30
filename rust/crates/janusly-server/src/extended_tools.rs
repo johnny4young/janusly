@@ -2,30 +2,34 @@
 //! and org-scoped vector memory tools for workflow `tool` and `agent` nodes.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use http::Method;
 use janusly_core::alerts_core::{
-    evaluate_pagerduty_policy, is_safe_db_identifier, redact_db_error, render_html_pdf,
-    render_markdown_pdf, substitute_pdf_variables_bounded, validate_customer_sql,
-    validate_pdf_filename, verify_pagerduty_outcome, PDF_EXPANDED_TEMPLATE_MAX, PDF_TEMPLATE_MAX,
+    PDF_EXPANDED_TEMPLATE_MAX, PDF_TEMPLATE_MAX, evaluate_pagerduty_policy, is_safe_db_identifier,
+    redact_db_error, render_html_pdf, render_markdown_pdf, substitute_pdf_variables_bounded,
+    validate_customer_sql, validate_pdf_filename, verify_pagerduty_outcome,
 };
 use janusly_core::orgconfig::{get_definition, resolve_one};
-use janusly_db::ai_ops::{insert_usage_event, NewUsageEvent};
+use janusly_core::ssrf::{is_private_hostname, is_private_ip, normalize_hostname};
+use janusly_db::ai_ops::{NewUsageEvent, insert_usage_event};
 use janusly_db::engine_extras as db_ex;
 use janusly_db::trigger_ingest as db_ti;
 use janusly_db::workflow_meta as db_meta;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Column, PgPool, Row, ValueRef};
 use uuid::Uuid;
 
-use crate::ai_runtime::{memory_commit, memory_enabled, memory_recall, MemoryCommitInput, MemoryRecallInput};
-use crate::objectstore;
-use crate::outbound_http::{fetch_http_target, FetchOptions};
-use crate::routes::credentials::resolve_credential_secret_ref;
 use crate::AppState;
+use crate::ai_runtime::{
+    MemoryCommitInput, MemoryRecallInput, memory_commit, memory_enabled, memory_recall,
+};
+use crate::objectstore;
+use crate::outbound_http::{FetchOptions, fetch_http_target};
+use crate::routes::credentials::resolve_credential_secret_ref;
 
 const SHEET_MAX_BYTES: usize = 8 << 20;
 const SHEET_MAX_ROWS_PER_CALL: usize = 1000;
@@ -327,7 +331,8 @@ async fn execute_email_send(
             let token = if !cred_name.is_empty() {
                 resolve_named_credential(state, pool, org_id, cred_name, &["resend_api_key"]).await
             } else {
-                std::env::var("RESEND_API_KEY").map_err(|_| "RESEND_API_KEY not configured".to_owned())
+                std::env::var("RESEND_API_KEY")
+                    .map_err(|_| "RESEND_API_KEY not configured".to_owned())
             };
             let Ok(token) = token else {
                 return json!({
@@ -364,7 +369,8 @@ async fn execute_email_send(
                 });
             }
             let token = if !cred_name.is_empty() {
-                resolve_named_credential(state, pool, org_id, cred_name, &["sendgrid_api_key"]).await
+                resolve_named_credential(state, pool, org_id, cred_name, &["sendgrid_api_key"])
+                    .await
             } else {
                 std::env::var("SENDGRID_API_KEY")
                     .map_err(|_| "SENDGRID_API_KEY not configured".to_owned())
@@ -438,7 +444,9 @@ async fn execute_email_send(
                 body["html"] = json!(html);
             }
             (
-                format!("https://api.cloudflare.com/client/v4/accounts/{cf_account}/email/sending/send"),
+                format!(
+                    "https://api.cloudflare.com/client/v4/accounts/{cf_account}/email/sending/send"
+                ),
                 vec![
                     ("Authorization".to_owned(), format!("Bearer {token}")),
                     ("Content-Type".to_owned(), "application/json".to_owned()),
@@ -643,11 +651,7 @@ fn csv_escape_cell(value: &Value) -> String {
     }
 }
 
-async fn execute_sheet_append(
-    pool: &PgPool,
-    org_id: &str,
-    input: &Map<String, Value>,
-) -> Value {
+async fn execute_sheet_append(pool: &PgPool, org_id: &str, input: &Map<String, Value>) -> Value {
     let raw_name = input
         .get("name")
         .and_then(Value::as_str)
@@ -697,12 +701,14 @@ async fn execute_sheet_append(
         .lines()
         .next()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| l.split(',').map(|c| c.trim().trim_matches('"').to_owned()).collect());
+        .map(|l| {
+            l.split(',')
+                .map(|c| c.trim().trim_matches('"').to_owned())
+                .collect()
+        });
 
-    let explicit_header: Option<Vec<String>> = input
-        .get("header")
-        .and_then(Value::as_array)
-        .map(|arr| {
+    let explicit_header: Option<Vec<String>> =
+        input.get("header").and_then(Value::as_array).map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
@@ -781,8 +787,16 @@ async fn execute_github_extended(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    let owner = input.get("owner").and_then(Value::as_str).unwrap_or("").trim();
-    let repo = input.get("repo").and_then(Value::as_str).unwrap_or("").trim();
+    let owner = input
+        .get("owner")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let repo = input
+        .get("repo")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     if cred_name.is_empty() || owner.is_empty() || repo.is_empty() {
         return json!({
             "ok": false,
@@ -795,11 +809,11 @@ async fn execute_github_extended(
             "error": format!("{tool_name}: owner and repo must be safe path segments")
         });
     }
-    let token = match resolve_named_credential(state, pool, org_id, cred_name, &["github_token"]).await
-    {
-        Ok(t) => t,
-        Err(err) => return json!({ "ok": false, "error": err }),
-    };
+    let token =
+        match resolve_named_credential(state, pool, org_id, cred_name, &["github_token"]).await {
+            Ok(t) => t,
+            Err(err) => return json!({ "ok": false, "error": err }),
+        };
     let base = local_simulator_base()
         .map(|b| format!("{b}/github"))
         .unwrap_or_else(|| "https://api.github.com".to_owned());
@@ -810,11 +824,21 @@ async fn execute_github_extended(
             if !matches!(state_q, "open" | "closed" | "all") {
                 return json!({ "ok": false, "error": "github.list_pull_requests state must be open, closed, or all" });
             }
-            let per_page = input.get("perPage").and_then(Value::as_u64).unwrap_or(30).min(100);
-            let page = input.get("page").and_then(Value::as_u64).unwrap_or(1).max(1);
+            let per_page = input
+                .get("perPage")
+                .and_then(Value::as_u64)
+                .unwrap_or(30)
+                .min(100);
+            let page = input
+                .get("page")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1);
             (
                 Method::GET,
-                format!("{base}/repos/{owner}/{repo}/pulls?state={state_q}&per_page={per_page}&page={page}"),
+                format!(
+                    "{base}/repos/{owner}/{repo}/pulls?state={state_q}&per_page={per_page}&page={page}"
+                ),
                 None,
             )
         }
@@ -822,24 +846,46 @@ async fn execute_github_extended(
             let Some(num) = input.get("pullNumber").and_then(Value::as_u64) else {
                 return json!({ "ok": false, "error": "github.get_pull_request requires pullNumber" });
             };
-            (Method::GET, format!("{base}/repos/{owner}/{repo}/pulls/{num}"), None)
+            (
+                Method::GET,
+                format!("{base}/repos/{owner}/{repo}/pulls/{num}"),
+                None,
+            )
         }
         "github.list_issues" => {
             let state_q = input.get("state").and_then(Value::as_str).unwrap_or("open");
             if !matches!(state_q, "open" | "closed" | "all") {
                 return json!({ "ok": false, "error": "github.list_issues state must be open, closed, or all" });
             }
-            let per_page = input.get("perPage").and_then(Value::as_u64).unwrap_or(30).min(100);
-            let page = input.get("page").and_then(Value::as_u64).unwrap_or(1).max(1);
+            let per_page = input
+                .get("perPage")
+                .and_then(Value::as_u64)
+                .unwrap_or(30)
+                .min(100);
+            let page = input
+                .get("page")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1);
             (
                 Method::GET,
-                format!("{base}/repos/{owner}/{repo}/issues?state={state_q}&per_page={per_page}&page={page}"),
+                format!(
+                    "{base}/repos/{owner}/{repo}/issues?state={state_q}&per_page={per_page}&page={page}"
+                ),
                 None,
             )
         }
         "github.list_commits" => {
-            let per_page = input.get("perPage").and_then(Value::as_u64).unwrap_or(30).min(100);
-            let page = input.get("page").and_then(Value::as_u64).unwrap_or(1).max(1);
+            let per_page = input
+                .get("perPage")
+                .and_then(Value::as_u64)
+                .unwrap_or(30)
+                .min(100);
+            let page = input
+                .get("page")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1);
             (
                 Method::GET,
                 format!("{base}/repos/{owner}/{repo}/commits?per_page={per_page}&page={page}"),
@@ -881,7 +927,9 @@ async fn execute_github_extended(
                 Some(serde_json::to_vec(&json!({ "labels": labels })).unwrap_or_default()),
             )
         }
-        _ => return json!({ "ok": false, "error": format!("Unsupported GitHub tool: {tool_name}") }),
+        _ => {
+            return json!({ "ok": false, "error": format!("Unsupported GitHub tool: {tool_name}") });
+        }
     };
 
     let started = Instant::now();
@@ -891,7 +939,10 @@ async fn execute_github_extended(
             method,
             headers: vec![
                 ("Authorization".to_owned(), format!("Bearer {token}")),
-                ("Accept".to_owned(), "application/vnd.github+json".to_owned()),
+                (
+                    "Accept".to_owned(),
+                    "application/vnd.github+json".to_owned(),
+                ),
                 ("User-Agent".to_owned(), "janusly".to_owned()),
                 ("Content-Type".to_owned(), "application/json".to_owned()),
             ],
@@ -910,11 +961,17 @@ async fn execute_github_extended(
     match res {
         Ok(r) if (200..300).contains(&r.status_code) => {
             let data: Value = serde_json::from_str(&r.body).unwrap_or_else(|_| json!(r.body));
-            record_tool_usage_best_effort(pool, org_id, run_id, node_id, "github", tool_name, latency_ms, true).await;
+            record_tool_usage_best_effort(
+                pool, org_id, run_id, node_id, "github", tool_name, latency_ms, true,
+            )
+            .await;
             json!({ "ok": true, "statusCode": r.status_code, "data": data, "latencyMs": latency_ms })
         }
         Ok(r) => {
-            record_tool_usage_best_effort(pool, org_id, run_id, node_id, "github", tool_name, latency_ms, false).await;
+            record_tool_usage_best_effort(
+                pool, org_id, run_id, node_id, "github", tool_name, latency_ms, false,
+            )
+            .await;
             json!({
                 "ok": false,
                 "statusCode": r.status_code,
@@ -923,7 +980,10 @@ async fn execute_github_extended(
             })
         }
         Err(err) => {
-            record_tool_usage_best_effort(pool, org_id, run_id, node_id, "github", tool_name, latency_ms, false).await;
+            record_tool_usage_best_effort(
+                pool, org_id, run_id, node_id, "github", tool_name, latency_ms, false,
+            )
+            .await;
             json!({ "ok": false, "error": err.to_string(), "latencyMs": latency_ms })
         }
     }
@@ -968,7 +1028,8 @@ async fn execute_pagerduty_api(
         });
     }
     let token =
-        match resolve_named_credential(state, pool, org_id, cred_name, &["pagerduty_api_token"]).await
+        match resolve_named_credential(state, pool, org_id, cred_name, &["pagerduty_api_token"])
+            .await
         {
             Ok(t) => t,
             Err(err) => return json!({ "ok": false, "error": err }),
@@ -1016,7 +1077,9 @@ async fn execute_pagerduty_api(
                 Some(serde_json::to_vec(&json!({ "duration": duration })).unwrap_or_default()),
             )
         }
-        _ => return json!({ "ok": false, "error": format!("Unsupported PagerDuty tool: {tool_name}") }),
+        _ => {
+            return json!({ "ok": false, "error": format!("Unsupported PagerDuty tool: {tool_name}") });
+        }
     };
 
     let started = Instant::now();
@@ -1026,7 +1089,10 @@ async fn execute_pagerduty_api(
             method,
             headers: vec![
                 ("Authorization".to_owned(), format!("Token token={token}")),
-                ("Accept".to_owned(), "application/vnd.pagerduty+json;version=2".to_owned()),
+                (
+                    "Accept".to_owned(),
+                    "application/vnd.pagerduty+json;version=2".to_owned(),
+                ),
                 ("From".to_owned(), requester.to_owned()),
                 ("Content-Type".to_owned(), "application/json".to_owned()),
             ],
@@ -1045,7 +1111,17 @@ async fn execute_pagerduty_api(
     match res {
         Ok(r) if (200..300).contains(&r.status_code) => {
             let data: Value = serde_json::from_str(&r.body).unwrap_or_else(|_| json!({}));
-            record_tool_usage_best_effort(pool, org_id, run_id, node_id, "pagerduty", tool_name, latency_ms, true).await;
+            record_tool_usage_best_effort(
+                pool,
+                org_id,
+                run_id,
+                node_id,
+                "pagerduty",
+                tool_name,
+                latency_ms,
+                true,
+            )
+            .await;
             json!({
                 "ok": true,
                 "statusCode": r.status_code,
@@ -1054,7 +1130,17 @@ async fn execute_pagerduty_api(
             })
         }
         Ok(r) => {
-            record_tool_usage_best_effort(pool, org_id, run_id, node_id, "pagerduty", tool_name, latency_ms, false).await;
+            record_tool_usage_best_effort(
+                pool,
+                org_id,
+                run_id,
+                node_id,
+                "pagerduty",
+                tool_name,
+                latency_ms,
+                false,
+            )
+            .await;
             json!({
                 "ok": false,
                 "statusCode": r.status_code,
@@ -1063,13 +1149,137 @@ async fn execute_pagerduty_api(
             })
         }
         Err(err) => {
-            record_tool_usage_best_effort(pool, org_id, run_id, node_id, "pagerduty", tool_name, latency_ms, false).await;
+            record_tool_usage_best_effort(
+                pool,
+                org_id,
+                run_id,
+                node_id,
+                "pagerduty",
+                tool_name,
+                latency_ms,
+                false,
+            )
+            .await;
             json!({ "ok": false, "error": err.to_string(), "latencyMs": latency_ms })
         }
     }
 }
 
 /* -------------------------- Customer Postgres DB -------------------------- */
+
+fn allow_private_db_targets() -> bool {
+    std::env::var("ALLOW_PRIVATE_DB_TARGETS").as_deref() == Ok("true")
+        || std::env::var("ALLOW_PRIVATE_HTTP_TARGETS").as_deref() == Ok("true")
+}
+
+/// Extracts `(host, port)` targets from a PostgreSQL URL or libpq key=value DSN.
+fn extract_pg_dsn_hosts(dsn: &str) -> Result<Vec<(String, u16)>, String> {
+    let trimmed = dsn.trim();
+    if trimmed.is_empty() {
+        return Err("Postgres DSN is empty".to_owned());
+    }
+    if trimmed.starts_with("postgres://") || trimmed.starts_with("postgresql://") {
+        let parsed = url::Url::parse(trimmed).map_err(|_| "Invalid Postgres DSN URL".to_owned())?;
+        let default_port = parsed.port().unwrap_or(5432);
+        let mut hosts: Vec<(String, u16)> = Vec::new();
+        if let Some(h) = parsed.host_str()
+            && !h.is_empty()
+        {
+            hosts.push((h.to_owned(), default_port));
+        }
+        for (k, v) in parsed.query_pairs() {
+            if k == "host" || k == "hostaddr" {
+                for part in v.split(',') {
+                    let p = part.trim();
+                    if !p.is_empty() {
+                        hosts.push((p.to_owned(), default_port));
+                    }
+                }
+            }
+        }
+        if hosts.is_empty() {
+            return Err("Postgres DSN must specify a host".to_owned());
+        }
+        return Ok(hosts);
+    }
+
+    // libpq key=value DSN parsing
+    let mut hosts = Vec::new();
+    let mut port: u16 = 5432;
+    for token in trimmed.split_whitespace() {
+        if let Some((k, raw_v)) = token.split_once('=') {
+            let v = raw_v.trim_matches('\'').trim_matches('"');
+            match k {
+                "host" | "hostaddr" => {
+                    for part in v.split(',') {
+                        let p = part.trim();
+                        if !p.is_empty() {
+                            hosts.push(p.to_owned());
+                        }
+                    }
+                }
+                "port" => {
+                    if let Some(first) = v.split(',').next()
+                        && let Ok(p) = first.trim().parse::<u16>()
+                    {
+                        port = p;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if hosts.is_empty() {
+        return Err("Postgres DSN must specify a host".to_owned());
+    }
+    Ok(hosts.into_iter().map(|h| (h, port)).collect())
+}
+
+async fn validate_customer_pg_dsn(dsn: &str, allow_private: bool) -> Result<(), String> {
+    if allow_private {
+        return Ok(());
+    }
+    let hosts = extract_pg_dsn_hosts(dsn)?;
+    for (raw_host, port) in hosts {
+        if raw_host.starts_with('/') {
+            return Err("Postgres Unix socket targets are blocked".to_owned());
+        }
+        let norm = normalize_hostname(&raw_host);
+        if is_private_hostname(&norm) {
+            return Err(format!(
+                "Postgres target host is private and blocked: {raw_host}"
+            ));
+        }
+        if let Ok(ip) = norm.parse::<IpAddr>() {
+            if is_private_ip(ip) {
+                return Err(format!(
+                    "Postgres target address is private and blocked: {raw_host}"
+                ));
+            }
+            continue;
+        }
+        let addrs = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::net::lookup_host((norm.as_str(), port)),
+        )
+        .await
+        .map_err(|_| format!("Postgres host DNS lookup timed out: {raw_host}"))?
+        .map_err(|_| format!("Postgres host did not resolve: {raw_host}"))?;
+        let mut count = 0usize;
+        for sa in addrs {
+            count += 1;
+            if is_private_ip(sa.ip()) {
+                return Err(format!(
+                    "Postgres target resolves to a private address and is blocked: {raw_host}"
+                ));
+            }
+        }
+        if count == 0 {
+            return Err(format!("Postgres host did not resolve: {raw_host}"));
+        }
+    }
+    Ok(())
+}
 
 async fn connect_customer_pg(
     state: Option<&AppState>,
@@ -1078,6 +1288,7 @@ async fn connect_customer_pg(
     cred_name: &str,
 ) -> Result<PgPool, String> {
     let dsn = resolve_named_credential(state, pool, org_id, cred_name, &["postgres"]).await?;
+    validate_customer_pg_dsn(&dsn, allow_private_db_targets()).await?;
     PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(5))
@@ -1264,7 +1475,11 @@ async fn execute_vector_search(
     run_id: &str,
     input: &Map<String, Value>,
 ) -> Value {
-    let query = input.get("query").and_then(Value::as_str).unwrap_or("").trim();
+    let query = input
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     if query.is_empty() {
         return json!({ "ok": false, "error": "vector.search requires non-empty query" });
     }
@@ -1319,4 +1534,39 @@ async fn execute_vector_upsert(
     )
     .await;
     json!({ "ok": stored, "stored": stored })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn customer_pg_dsn_blocks_private_loopback_metadata_and_sockets() {
+        let blocked = [
+            "postgres://u:p@127.0.0.1:5432/db",
+            "postgresql://u:p@localhost/db",
+            "postgres://u:p@[::1]:5432/db",
+            "postgres://u:p@169.254.169.254/db",
+            "postgres:///db?host=/var/run/postgresql",
+            "host=127.0.0.1 port=5432 dbname=app",
+            "hostaddr=10.0.0.5 dbname=app",
+            "dbname=nohost",
+        ];
+        for dsn in blocked {
+            assert!(
+                validate_customer_pg_dsn(dsn, false).await.is_err(),
+                "expected blocked DSN: {dsn}"
+            );
+        }
+        assert!(
+            validate_customer_pg_dsn("postgres://u:p@127.0.0.1:5432/db", true)
+                .await
+                .is_ok()
+        );
+        assert!(
+            validate_customer_pg_dsn("postgres://u:p@93.184.216.34:5432/db", false)
+                .await
+                .is_ok()
+        );
+    }
 }

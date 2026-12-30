@@ -1,19 +1,19 @@
 use std::collections::{HashMap, HashSet};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use janusly_core::hookwire::{
-    judge_publish_fixture_run, PublishCheck, PublishFixture, PublishFixtureRun,
+    PublishCheck, PublishFixture, PublishFixtureRun, judge_publish_fixture_run,
 };
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::workflow::{
-    canonical_workflow_document, compute_shrinks, credential_names_from_value,
+    Workflow, canonical_workflow_document, compute_shrinks, credential_names_from_value,
     extract_workflow_schedules, node_may_have_effect, outputs_reach_out, parse_workflow,
-    reaches_out, step_target, Workflow,
+    reaches_out, step_target,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::publish_requests::{
     self as db_pr, AgentClientNameRow, DraftQualificationRow, PublishRequestContextRow,
     PublishRequestRow, WorkflowDraftDocRow,
@@ -22,12 +22,12 @@ use janusly_db::workflow_lifecycle::{
     self as db_wl, SaveWorkflowVersionError, SaveWorkflowVersionParams, ScheduleSyncEntry,
 };
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, AuthResolver, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{
     authenticate_and_gate, load_agents_require_second_person, query_first, query_pairs,
 };
@@ -126,13 +126,19 @@ pub async fn approve_unversioned(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PUBLISH_DECIDE_GATE)
-            .await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        PUBLISH_DECIDE_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(decide_core(&state, &ctx, &id, true, body).await)
 }
 
@@ -145,13 +151,19 @@ pub async fn approve_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PUBLISH_DECIDE_GATE)
-            .await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        PUBLISH_DECIDE_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_versioned(&req_id, decide_core(&state, &ctx, &id, true, body).await)
 }
 
@@ -164,13 +176,19 @@ pub async fn reject_unversioned(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PUBLISH_DECIDE_GATE)
-            .await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        PUBLISH_DECIDE_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_unversioned(decide_core(&state, &ctx, &id, false, body).await)
 }
 
@@ -183,18 +201,27 @@ pub async fn reject_v1(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let ctx =
-        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, PUBLISH_DECIDE_GATE)
-            .await
-        {
-            Ok(c) => c,
-            Err(res) => return res,
-        };
+    let ctx = match authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &req_id,
+        PUBLISH_DECIDE_GATE,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
     write_versioned(&req_id, decide_core(&state, &ctx, &id, false, body).await)
 }
 
 fn is_person_mode(mode: Mode) -> bool {
-    matches!(mode, Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession)
+    matches!(
+        mode,
+        Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession
+    )
 }
 
 async fn list_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> OpResult {
@@ -473,16 +500,13 @@ pub(crate) async fn decide_publish_request_by_actor(
     let Ok(mut conn) = pool.acquire().await else {
         return OpResult::internal_error();
     };
-    let locked = match db_pr::try_advisory_lock_publish_workflow(
-        &mut conn,
-        &ctx.org_id,
-        &found.workflow_id,
-    )
-    .await
-    {
-        Ok(l) => l,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let locked =
+        match db_pr::try_advisory_lock_publish_workflow(&mut conn, &ctx.org_id, &found.workflow_id)
+            .await
+        {
+            Ok(l) => l,
+            Err(_) => return OpResult::internal_error(),
+        };
     if !locked {
         return OpResult::error(
             StatusCode::CONFLICT,
@@ -924,7 +948,10 @@ async fn settle_decision(
         "publish_request.rejected"
     };
     let mut meta = Map::new();
-    meta.insert("draftId".to_owned(), Value::String(request.draft_id.clone()));
+    meta.insert(
+        "draftId".to_owned(),
+        Value::String(request.draft_id.clone()),
+    );
     meta.insert(
         "publishRequestId".to_owned(),
         Value::String(request.id.clone()),
@@ -1020,8 +1047,8 @@ impl Viewer {
 
         let request_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
         let cutoff = Utc::now() - Duration::hours(RECEIPT_LIFETIME_HOURS);
-        for ctx_row in db_pr::list_publish_request_context(pool, &ctx.org_id, &request_ids, cutoff)
-            .await?
+        for ctx_row in
+            db_pr::list_publish_request_context(pool, &ctx.org_id, &request_ids, cutoff).await?
         {
             viewer.context.insert(ctx_row.id.clone(), ctx_row);
         }

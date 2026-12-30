@@ -2,15 +2,15 @@ use axum::body::Body;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
-use janusly_core::rbac::{Role, JANUSLY_AI_ACTOR_ID};
-use janusly_core::wire::{format_millis_utc, parse_events_cursor, raw_or_null, BEFORE_ID_SENTINEL};
+use janusly_core::rbac::{JANUSLY_AI_ACTOR_ID, Role};
+use janusly_core::wire::{BEFORE_ID_SENTINEL, format_millis_utc, parse_events_cursor, raw_or_null};
 use janusly_db::audit::{self as db_audit, QueryAuditLogsParams};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -99,7 +99,9 @@ pub async fn get_audit_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUDIT_READ_GATE).await {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUDIT_READ_GATE)
+        .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -113,7 +115,9 @@ pub async fn get_audit_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUDIT_READ_GATE).await {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUDIT_READ_GATE)
+        .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };
@@ -127,7 +131,9 @@ pub async fn get_audit_activity_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUDIT_READ_GATE).await {
+    let ctx = match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, AUDIT_READ_GATE)
+        .await
+    {
         Ok(c) => c,
         Err(res) => return res,
     };

@@ -5,32 +5,32 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use std::time::Duration;
 
 use chrono::Utc;
-use janusly_core::ai::{parse_json_value, redact_string, CallContext, GenerateTextInput};
+use janusly_core::ai::{CallContext, GenerateTextInput, parse_json_value, redact_string};
 use janusly_core::dag_exec::{
-    execute_router_deterministic, redact_values, render_template_with_redactions, ExecError,
-    RouterPlan,
+    ExecError, RouterPlan, execute_router_deterministic, redact_values,
+    render_template_with_redactions,
 };
 use janusly_core::workflow::{Node, Workflow};
 use janusly_core::workflow_validate::{parse_input_schema_value, validate_input_value};
 use janusly_db::dag_worker::ClaimedNodeRow;
-use janusly_db::run_lifecycle::{insert_run_events_tx, notify_run_events_tx, NewRunEventRow};
-use serde_json::{json, Map, Value};
+use janusly_db::run_lifecycle::{NewRunEventRow, insert_run_events_tx, notify_run_events_tx};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::ai_runtime::{
-    gate_scoped_budget, memory_commit, memory_enabled, memory_recall, resolve_ai_config,
-    resolve_prompt_template, MemoryCommitInput, MemoryRecallInput,
+    MemoryCommitInput, MemoryRecallInput, gate_scoped_budget, memory_commit, memory_enabled,
+    memory_recall, resolve_ai_config, resolve_prompt_template,
 };
 use crate::extended_tools::is_write_side_tool;
 use crate::ratelimit::RateLimitOptions;
-use crate::AppState;
 
 const ENGINE_ACTOR_ID: &str = "engine";
 const MODEL_OPERATOR_TASK_MAX_CHARS: usize = 32_000;
@@ -117,7 +117,10 @@ fn fallback_ai_response(prompt: &str, ctx: &Value) -> String {
     } else {
         format!("context keys: {}", keys.join(", "))
     };
-    format!("Fallback summary for \"{}\": {summary}.", preview_text(prompt))
+    format!(
+        "Fallback summary for \"{}\": {summary}.",
+        preview_text(prompt)
+    )
 }
 
 fn build_ai_fallback(
@@ -131,7 +134,10 @@ fn build_ai_fallback(
     let mut out = Map::new();
     out.insert("mode".to_owned(), json!("fallback"));
     out.insert("prompt".to_owned(), json!(preview_text(prompt)));
-    out.insert("response".to_owned(), json!(fallback_ai_response(prompt, ctx)));
+    out.insert(
+        "response".to_owned(),
+        json!(fallback_ai_response(prompt, ctx)),
+    );
     out.insert("contextKeys".to_owned(), json!(context_keys(ctx)));
     if !ai_error.is_empty() {
         out.insert("aiError".to_owned(), json!(ai_error));
@@ -618,7 +624,10 @@ fn plan_agent_tool_rules(
     );
     let serialized = serde_json::to_string(&safe_ctx).unwrap_or_default();
     let mut input = Map::new();
-    input.insert("value".to_owned(), json!(serialized.chars().take(1024).collect::<String>()));
+    input.insert(
+        "value".to_owned(),
+        json!(serialized.chars().take(1024).collect::<String>()),
+    );
     AgentPlan {
         done: false,
         final_answer: String::new(),
@@ -784,7 +793,10 @@ pub async fn execute_agent_loop<'a>(
 
     let mut episode_block = String::new();
     let mut episode_count = 0usize;
-    if planner == "ai" && !dry_run && memory_enabled(pool, &claim.org_id).await && !goal_text.is_empty()
+    if planner == "ai"
+        && !dry_run
+        && memory_enabled(pool, &claim.org_id).await
+        && !goal_text.is_empty()
     {
         let recalled = memory_recall(
             pool,
@@ -921,7 +933,9 @@ pub async fn execute_agent_loop<'a>(
             }));
         }
 
-        let input_bytes = serde_json::to_vec(&plan.input).map(|b| b.len()).unwrap_or(0);
+        let input_bytes = serde_json::to_vec(&plan.input)
+            .map(|b| b.len())
+            .unwrap_or(0);
         if input_bytes > AGENT_PLAN_INPUT_MAX_BYTES {
             let res = json!({
                 "ok": false,
@@ -1255,9 +1269,11 @@ fn resolve_crew_agent_config(
     shared_ctx: &Map<String, Value>,
     previous_agents: &[Value],
 ) -> Result<Map<String, Value>, ExecError> {
-    let agent = raw
-        .as_object()
-        .ok_or_else(|| ExecError::plain(format!("multi_agent agent at index {index} must be an object")))?;
+    let agent = raw.as_object().ok_or_else(|| {
+        ExecError::plain(format!(
+            "multi_agent agent at index {index} must be an object"
+        ))
+    })?;
     let mut merged = agent.clone();
     if !merged.contains_key("name") {
         merged.insert("name".to_owned(), json!(format!("agent_{}", index + 1)));
@@ -1270,7 +1286,10 @@ fn resolve_crew_agent_config(
     if !merged.contains_key("maxSteps") {
         merged.insert(
             "maxSteps".to_owned(),
-            node_config.get("maxSteps").cloned().unwrap_or_else(|| json!(2)),
+            node_config
+                .get("maxSteps")
+                .cloned()
+                .unwrap_or_else(|| json!(2)),
         );
     }
     let _ = merged
@@ -1278,7 +1297,9 @@ fn resolve_crew_agent_config(
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| {
-            ExecError::plain(format!("multi_agent agent at index {index} requires a non-empty goal"))
+            ExecError::plain(format!(
+                "multi_agent agent at index {index} requires a non-empty goal"
+            ))
         })?;
     let scope = json!({
         "context": Value::Object(shared_ctx.clone()),
@@ -1292,11 +1313,10 @@ fn resolve_crew_agent_config(
         &|_| None,
     )
     .map_err(ExecError::plain)?;
-    let mut rendered_map = rendered
-        .rendered
-        .as_object()
-        .cloned()
-        .ok_or_else(|| ExecError::plain(format!("multi_agent agent at index {index} invalid")))?;
+    let mut rendered_map =
+        rendered.rendered.as_object().cloned().ok_or_else(|| {
+            ExecError::plain(format!("multi_agent agent at index {index} invalid"))
+        })?;
     let resolved_goal = rendered_map
         .get("goal")
         .and_then(Value::as_str)

@@ -3,11 +3,11 @@ use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::grammar::{get_by_path, is_sensitive_key, js_string_num};
-use crate::webhooksig::{has_sha256_candidate, parse_header, verify, Posture};
+use crate::webhooksig::{Posture, has_sha256_candidate, parse_header, verify};
 use crate::wire::format_rfc3339_nano;
 
 pub const TRIGGER_DEFAULT_RATE_LIMIT_PER_MIN: i32 = 60;
@@ -157,11 +157,15 @@ pub fn resolve_webhook_allowed_events(config: &Map<String, Value>) -> Result<Vec
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let Some(entry) = item.as_str() else {
-            return Err("webhook_received.allowedEvents entries must be non-empty strings".to_owned());
+            return Err(
+                "webhook_received.allowedEvents entries must be non-empty strings".to_owned(),
+            );
         };
         let trimmed = entry.trim();
         if trimmed.is_empty() || entry.len() > 128 {
-            return Err("webhook_received.allowedEvents entries must be non-empty strings".to_owned());
+            return Err(
+                "webhook_received.allowedEvents entries must be non-empty strings".to_owned(),
+            );
         }
         if entry != trimmed {
             return Err(
@@ -238,10 +242,7 @@ pub fn validate_webhook_received_config(config: &Map<String, Value>) -> Result<(
 }
 
 pub fn validate_email_received_config(config: &Map<String, Value>) -> Result<(), String> {
-    let raw = config
-        .get("aliasKey")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let raw = config.get("aliasKey").and_then(Value::as_str).unwrap_or("");
     let alias_key = raw.trim();
     if alias_key.is_empty() || alias_key.len() > 128 || !EMAIL_ALIAS_KEY_PATTERN.is_match(alias_key)
     {
@@ -267,11 +268,15 @@ pub fn validate_email_received_config(config: &Map<String, Value>) -> Result<(),
         let mut seen = HashSet::new();
         for item in domains {
             let Some(domain) = item.as_str() else {
-                return Err("email_received.fromDomains entries must be non-empty strings".to_owned());
+                return Err(
+                    "email_received.fromDomains entries must be non-empty strings".to_owned(),
+                );
             };
             let trimmed = domain.trim();
             if trimmed.is_empty() {
-                return Err("email_received.fromDomains entries must be non-empty strings".to_owned());
+                return Err(
+                    "email_received.fromDomains entries must be non-empty strings".to_owned(),
+                );
             }
             if domain != trimmed {
                 return Err(
@@ -588,9 +593,7 @@ pub fn evaluate_trigger_dedupe_key(
     let normalized = Value::Object(event_payload.clone());
     let mut scope_map = event_payload.clone();
     scope_map.insert("trigger".to_owned(), normalized.clone());
-    scope_map
-        .entry("event".to_owned())
-        .or_insert(normalized);
+    scope_map.entry("event".to_owned()).or_insert(normalized);
     let scope = Value::Object(scope_map);
 
     let resolved = if expr.contains("{{") {
@@ -655,9 +658,7 @@ pub fn truncate_utf8_bytes(value: &str, max_bytes: usize) -> &str {
 }
 
 fn is_safe_token(value: &str, max_len: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max_len
-        && value.bytes().all(|c| (0x21..=0x7e).contains(&c))
+    !value.is_empty() && value.len() <= max_len && value.bytes().all(|c| (0x21..=0x7e).contains(&c))
 }
 
 pub fn event_matches_allowed(event_type: &str, allowed: &[String]) -> bool {
@@ -751,7 +752,14 @@ pub fn inbound_webhook_trigger_event_id(
     node_id: &str,
     provider_event_id: &str,
 ) -> String {
-    let joined = [org_id, provider_name, workflow_id, node_id, provider_event_id].join("\x00");
+    let joined = [
+        org_id,
+        provider_name,
+        workflow_id,
+        node_id,
+        provider_event_id,
+    ]
+    .join("\x00");
     format!("inbound_{}", hex::encode(Sha256::digest(joined.as_bytes())))
 }
 
@@ -1276,7 +1284,9 @@ fn sanitize_generic_object(obj: &Map<String, Value>, depth: usize) -> Map<String
 fn sanitize_generic_value(v: &Value, depth: usize) -> Value {
     match v {
         Value::Null | Value::Bool(_) | Value::Number(_) => v.clone(),
-        Value::String(s) => Value::String(truncate_utf8_bytes(s, GENERIC_MAX_STRING_BYTES).to_owned()),
+        Value::String(s) => {
+            Value::String(truncate_utf8_bytes(s, GENERIC_MAX_STRING_BYTES).to_owned())
+        }
         Value::Object(map) => {
             if depth >= GENERIC_MAX_DEPTH {
                 Value::Null
@@ -1385,7 +1395,10 @@ pub fn pagerduty_trigger_event_id(
     provider_event_id: &str,
 ) -> String {
     let joined = [org_id, workflow_id, node_id, provider_event_id].join("\x00");
-    format!("pagerduty_{}", hex::encode(Sha256::digest(joined.as_bytes())))
+    format!(
+        "pagerduty_{}",
+        hex::encode(Sha256::digest(joined.as_bytes()))
+    )
 }
 
 pub fn parse_pagerduty_webhook_body(raw_body: &str) -> Option<PagerDutyWebhookEvent> {
@@ -1422,8 +1435,8 @@ pub fn parse_pagerduty_webhook_body(raw_body: &str) -> Option<PagerDutyWebhookEv
         Some(s.to_owned())
     };
 
-    let incident_id = read_str(incident, "id", 300, false)
-        .or_else(|| read_str(Some(data), "id", 300, false))?;
+    let incident_id =
+        read_str(incident, "id", 300, false).or_else(|| read_str(Some(data), "id", 300, false))?;
     let service_id = incident
         .and_then(|inc| inc.get("service").and_then(Value::as_object))
         .and_then(|svc| read_str(Some(svc), "id", 300, false))
@@ -1502,7 +1515,14 @@ pub fn verify_slack_signature(
         timestamp_millis: false,
         asymmetric_skew_reasons: false,
     };
-    verify(timestamp_header, &[hex_part], raw_body, secret, now_unix, &posture)
+    verify(
+        timestamp_header,
+        &[hex_part],
+        raw_body,
+        secret,
+        now_unix,
+        &posture,
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1613,7 +1633,10 @@ mod tests {
         assert!(gh.verify(&headers, body, secret, Utc::now()));
         let ev = gh.parse_event(&headers, body, Utc::now()).expect("parsed");
         assert_eq!(ev.event_type, "pull_request.opened");
-        assert!(event_matches_allowed(&ev.event_type, &["pull_request".to_owned()]));
+        assert!(event_matches_allowed(
+            &ev.event_type,
+            &["pull_request".to_owned()]
+        ));
 
         let g_body = r#"{"id":"evt_7","type":"invoice.paid","amount":100}"#;
         let now = Utc::now();

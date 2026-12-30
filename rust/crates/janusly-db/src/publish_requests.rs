@@ -152,7 +152,11 @@ pub async fn settle_draft_qualification(
     .await
 }
 
-pub async fn cancel_fixture_run(pool: &PgPool, org_id: &str, run_id: &str) -> Result<(), sqlx::Error> {
+pub async fn cancel_fixture_run(
+    pool: &PgPool,
+    org_id: &str,
+    run_id: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE runs SET status = 'cancelled' \
          WHERE org_id = $1 AND id = $2 AND status NOT IN ('succeeded', 'failed', 'cancelled', 'timed_out')",

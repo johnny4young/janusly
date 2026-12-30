@@ -84,6 +84,7 @@ frontend-audit:
 	cd web && $(PNPM) audit:ci
 
 lint:
+	cd rust && cargo fmt --all -- --check
 	cd rust && cargo clippy --workspace --all-targets -- -D warnings
 	cd web && $(PNPM) lint && $(PNPM) typecheck
 

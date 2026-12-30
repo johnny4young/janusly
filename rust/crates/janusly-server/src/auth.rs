@@ -5,9 +5,9 @@ use janusly_core::browsersession;
 use janusly_core::config::{dev_auth_headers_active, is_production};
 use janusly_core::headers::BrowserHeadersPolicy;
 use janusly_core::rbac::{
-    default_permissions_for_role, is_permission, Mode, ResolvedRole, Role, Source,
+    Mode, ResolvedRole, Role, Source, default_permissions_for_role, is_permission,
 };
-use janusly_core::tokenhmac::{constant_time_eq, SigningKeyRing};
+use janusly_core::tokenhmac::{SigningKeyRing, constant_time_eq};
 use janusly_db::auth as db_auth;
 use sqlx::PgPool;
 
@@ -52,7 +52,9 @@ impl AuthConfig {
 
     pub fn boot_error(&self) -> Result<(), String> {
         if self.production && self.allow_dev_sso_bypass {
-            return Err("ALLOW_DEV_SSO_BYPASS must not be set when JANUSLY_ENV=production".to_owned());
+            return Err(
+                "ALLOW_DEV_SSO_BYPASS must not be set when JANUSLY_ENV=production".to_owned(),
+            );
         }
         if self.supabase_url.is_empty() && self.production && !self.allow_dev_headers {
             return Err(
@@ -153,9 +155,10 @@ fn role_and_permissions_from_snapshot(
             name: membership_role.to_owned(),
             inherits_from: builtin,
         })
-    } else if let (Some(name), Some(inherits_raw)) =
-        (snap.role_name.as_deref(), snap.role_inherits_from.as_deref())
-        && let Some(inherits) = Role::parse(inherits_raw)
+    } else if let (Some(name), Some(inherits_raw)) = (
+        snap.role_name.as_deref(),
+        snap.role_inherits_from.as_deref(),
+    ) && let Some(inherits) = Role::parse(inherits_raw)
     {
         Some(ResolvedRole {
             name: name.to_owned(),
@@ -192,7 +195,9 @@ fn role_and_permissions_from_snapshot(
     }
 }
 
-fn parse_allowed_domains_json(raw: Option<&sqlx::types::Json<Box<serde_json::value::RawValue>>>) -> Vec<String> {
+fn parse_allowed_domains_json(
+    raw: Option<&sqlx::types::Json<Box<serde_json::value::RawValue>>>,
+) -> Vec<String> {
     let Some(val) = raw else {
         return Vec::new();
     };
@@ -231,7 +236,10 @@ impl AuthResolver {
         &self.signing_keys
     }
 
-    pub async fn resolve_identity(&self, headers: &HeaderMap) -> Result<Option<Identity>, sqlx::Error> {
+    pub async fn resolve_identity(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Option<Identity>, sqlx::Error> {
         let Some(p) = self.extract(headers).await? else {
             return Ok(None);
         };
@@ -250,7 +258,10 @@ impl AuthResolver {
         &self,
         headers: &HeaderMap,
     ) -> Result<Option<AuthContext>, sqlx::Error> {
-        Ok(self.resolve_context_with_snapshot(headers).await?.map(|(ctx, _)| ctx))
+        Ok(self
+            .resolve_context_with_snapshot(headers)
+            .await?
+            .map(|(ctx, _)| ctx))
     }
 
     pub async fn resolve_context_with_snapshot(
@@ -329,8 +340,12 @@ impl AuthResolver {
                     email: p.email,
                 };
                 if snap.active_enforced_sso && !self.cfg.dev_sso_bypass_effective() {
-                    self.audit_policy_rejection(&ctx, POLICY_ENFORCED_SSO, "org requires SSO login")
-                        .await;
+                    self.audit_policy_rejection(
+                        &ctx,
+                        POLICY_ENFORCED_SSO,
+                        "org requires SSO login",
+                    )
+                    .await;
                     return Ok(None);
                 }
                 let preloaded =
@@ -382,8 +397,7 @@ impl AuthResolver {
                             .await;
                             return Ok(None);
                         }
-                        let preloaded =
-                            role_and_permissions_from_snapshot(role, p.mode, &snap);
+                        let preloaded = role_and_permissions_from_snapshot(role, p.mode, &snap);
                         return Ok(Some((ctx, Some(preloaded))));
                     }
                 }
@@ -420,7 +434,10 @@ impl AuthResolver {
             .unwrap_or("");
 
         // Refuse agent tokens before forwarding anything to Supabase.
-        if auth_header.to_ascii_lowercase().contains(AGENT_TOKEN_PREFIX) {
+        if auth_header
+            .to_ascii_lowercase()
+            .contains(AGENT_TOKEN_PREFIX)
+        {
             return Ok(None);
         }
 
@@ -456,7 +473,8 @@ impl AuthResolver {
                 user_id = "service".to_owned();
             }
             let suffix_len = self.cfg.service_token.len().min(4);
-            let suffix = self.cfg.service_token[self.cfg.service_token.len() - suffix_len..].to_owned();
+            let suffix =
+                self.cfg.service_token[self.cfg.service_token.len() - suffix_len..].to_owned();
             return Ok(Some(Principal {
                 mode: Mode::ServiceToken,
                 user_id,
@@ -514,8 +532,13 @@ impl AuthResolver {
                 && by_email.user_id != p.user_id
                 && by_email.user_id.contains('@')
             {
-                db_auth::migrate_org_member_user_id(&self.pool, &by_email.id, &p.org_hint, &p.user_id)
-                    .await?;
+                db_auth::migrate_org_member_user_id(
+                    &self.pool,
+                    &by_email.id,
+                    &p.org_hint,
+                    &p.user_id,
+                )
+                .await?;
                 return Ok(Some(AuthContext {
                     org_id: p.org_hint.clone(),
                     user_id: p.user_id.clone(),
@@ -558,8 +581,12 @@ impl AuthResolver {
             Ok(rows) => rows,
             Err(err) => {
                 tracing::error!(error = %err, org_id = %ctx.org_id, "auth policy config read failed; denying");
-                self.audit_policy_rejection(ctx, POLICY_UNAVAILABLE, "auth policy store unavailable")
-                    .await;
+                self.audit_policy_rejection(
+                    ctx,
+                    POLICY_UNAVAILABLE,
+                    "auth policy store unavailable",
+                )
+                .await;
                 return false;
             }
         };
@@ -650,7 +677,8 @@ impl AuthResolver {
     ) -> Result<Option<ResolvedRole>, sqlx::Error> {
         let membership = db_auth::get_org_membership(&self.pool, org_id, user_id).await?;
         let literal = membership.map(|m| m.role).unwrap_or_default();
-        self.resolve_role_from_membership(org_id, &literal, mode).await
+        self.resolve_role_from_membership(org_id, &literal, mode)
+            .await
     }
 
     pub async fn resolve_role_from_membership(
@@ -738,8 +766,7 @@ impl AuthResolver {
         };
 
         if let Some(required_role) = gate.role {
-            let clears = resolved
-                .is_some_and(|r| r.inherits_from.rank() >= required_role.rank());
+            let clears = resolved.is_some_and(|r| r.inherits_from.rank() >= required_role.rank());
             if !clears {
                 return Ok(Some(OpResult::error(
                     StatusCode::FORBIDDEN,
@@ -844,7 +871,10 @@ mod tests {
             service_token: String::new(),
         };
         let err = cfg.boot_error().unwrap_err();
-        assert!(err.contains("SUPABASE_SERVICE_ROLE_KEY"), "unexpected: {err}");
+        assert!(
+            err.contains("SUPABASE_SERVICE_ROLE_KEY"),
+            "unexpected: {err}"
+        );
 
         let ok_cfg = AuthConfig {
             supabase_key: "srv-key".to_owned(),

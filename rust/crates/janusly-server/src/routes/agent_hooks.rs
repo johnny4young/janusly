@@ -3,21 +3,21 @@ use std::net::SocketAddr;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Extension, Path, State};
-use axum::http::{header, HeaderMap, Response, StatusCode, Uri};
+use axum::http::{HeaderMap, Response, StatusCode, Uri, header};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use janusly_core::agentclient::{
-    ceiling_permissions, gate_matches, is_well_formed_token, parse_capabilities, token_digest,
-    Capability,
+    Capability, ceiling_permissions, gate_matches, is_well_formed_token, parse_capabilities,
+    token_digest,
 };
 use janusly_core::ai::safe_persist_payload;
 use janusly_core::hookwire::{
-    escalation_delay_secs, gate_ttl_secs, is_closing_event, live_gate_decision, parse_gate_request,
-    parse_hook_event, signing_key_from_digest, verify_hook_signature, GateReply, GateRequest,
-    HookEvent, DECISION_ASK, DECISION_PENDING, MAX_GATE_BODY_BYTES, MAX_GATE_CONTENT_BYTES,
-    MAX_GATE_WAIT_SECONDS, MAX_HOOK_BODY_BYTES, MAX_OPEN_GATES_PER_CLIENT, SIGNATURE_HEADER,
-    TYPE_SESSION_ENDED, TYPE_TOOL_REQUESTED,
+    DECISION_ASK, DECISION_PENDING, GateReply, GateRequest, HookEvent, MAX_GATE_BODY_BYTES,
+    MAX_GATE_CONTENT_BYTES, MAX_GATE_WAIT_SECONDS, MAX_HOOK_BODY_BYTES, MAX_OPEN_GATES_PER_CLIENT,
+    SIGNATURE_HEADER, TYPE_SESSION_ENDED, TYPE_TOOL_REQUESTED, escalation_delay_secs,
+    gate_ttl_secs, is_closing_event, live_gate_decision, parse_gate_request, parse_hook_event,
+    signing_key_from_digest, verify_hook_signature,
 };
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::semantic_recovery::scrub_semantic_value;
@@ -26,14 +26,14 @@ use janusly_db::agent_sessions::{
     ProjectAgentSessionParams,
 };
 use janusly_db::auth as db_auth;
-use janusly_db::credentials::{insert_audit_log_row, insert_audit_log_row_tx, NewAuditLog};
-use serde_json::{json, Map, Value};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::AuthResolver;
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, OpResult};
+use crate::response::{OpResult, write_unversioned};
 use crate::routes::status_page::client_address;
 use crate::routes::{agent_creator_excluded, query_first, query_pairs};
 use crate::{AppState, RequestId};
@@ -644,7 +644,10 @@ pub async fn post_agent_session_events(
                 && gate_matches(&principal.gate_tools, &event.data.tool)
             {
                 data.insert("gate".to_owned(), json!(true));
-                data.insert("captureContent".to_owned(), json!(principal.capture_content));
+                data.insert(
+                    "captureContent".to_owned(),
+                    json!(principal.capture_content),
+                );
             }
             write_unversioned(OpResult::ok_status(status, &Value::Object(data)))
         }
@@ -803,10 +806,7 @@ async fn can_user_decide_gates(
     principal: &AgentPrincipal,
     user_id: &str,
 ) -> Result<bool, sqlx::Error> {
-    if user_id.is_empty()
-        || user_id.contains('@')
-        || user_id.chars().any(char::is_control)
-    {
+    if user_id.is_empty() || user_id.contains('@') || user_id.chars().any(char::is_control) {
         return Ok(false);
     }
     let pool = resolver.pool();
@@ -836,11 +836,7 @@ async fn resolve_gate_people(
     resolver: &AuthResolver,
     principal: &AgentPrincipal,
 ) -> Result<(Option<String>, Option<String>), sqlx::Error> {
-    let Some(first) = principal
-        .gate_assignee
-        .as_deref()
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(first) = principal.gate_assignee.as_deref().filter(|s| !s.is_empty()) else {
         return Ok((None, None));
     };
     let mut people = Vec::with_capacity(2);
@@ -873,8 +869,7 @@ struct GateState {
 
 impl GateState {
     fn escalation_due(&self, now: DateTime<Utc>) -> bool {
-        self.reply.decision == DECISION_PENDING
-            && self.escalate_at.is_some_and(|at| now >= at)
+        self.reply.decision == DECISION_PENDING && self.escalate_at.is_some_and(|at| now >= at)
     }
 }
 
@@ -974,10 +969,9 @@ async fn open_gate(
         return Err(GateError::NotFound);
     };
 
-    if let Some(existing) =
-        db_as::get_agent_gate_by_call_tx(&mut tx, &session_id, &req.tool_use_id)
-            .await
-            .map_err(|_| GateError::Internal)?
+    if let Some(existing) = db_as::get_agent_gate_by_call_tx(&mut tx, &session_id, &req.tool_use_id)
+        .await
+        .map_err(|_| GateError::Internal)?
     {
         tx.commit().await.map_err(|_| GateError::Internal)?;
         if existing.tool != req.tool
@@ -1081,8 +1075,14 @@ async fn open_gate(
             alert_payload.insert("assigneeUserId".to_owned(), json!(a));
         }
         tokio::spawn(async move {
-            crate::alerts::dispatch_alert(&pool_c, None, &org_c, "agent_gate.opened", alert_payload)
-                .await;
+            crate::alerts::dispatch_alert(
+                &pool_c,
+                None,
+                &org_c,
+                "agent_gate.opened",
+                alert_payload,
+            )
+            .await;
         });
     }
     Ok(gate_reply_from_row(&gate, now))
@@ -1180,9 +1180,9 @@ pub async fn post_agent_session_gates(
     )
     .await
     {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let req = match parse_gate_request(&raw) {
         Ok(r) => r,
         Err(msg) => {
@@ -1221,9 +1221,9 @@ pub async fn get_agent_session_gate_decision(
     )
     .await
     {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let Some(resolver) = state.auth.as_ref() else {
         return write_unversioned(OpResult::internal_error());
     };

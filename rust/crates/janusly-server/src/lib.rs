@@ -26,14 +26,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::header::{self, HeaderValue};
 use axum::http::{Method, Request, Response, StatusCode};
 use axum::middleware::{self, Next};
 use axum::routing::get;
-use axum::Router;
-use janusly_core::headers::{resolve_request_id, BrowserHeadersPolicy, X_REQUEST_ID};
+use janusly_core::headers::{BrowserHeadersPolicy, X_REQUEST_ID, resolve_request_id};
 use janusly_core::secretstore::CredentialMasterKeyRing;
 use tokio::sync::watch;
 
@@ -124,10 +124,17 @@ async fn browser_headers_middleware(
 }
 
 fn operational_status_response(status: StatusCode, ok: bool) -> Response<Body> {
-    let body = if ok { r#"{"ok":true}"# } else { r#"{"ok":false}"# };
+    let body = if ok {
+        r#"{"ok":true}"#
+    } else {
+        r#"{"ok":false}"#
+    };
     Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )
         .header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
         .body(Body::from(body))
         .expect("operational status response must build")
@@ -155,7 +162,10 @@ pub(crate) async fn spa_fallback_handler(
         Some(dist) => dist.serve(&req),
         None => Response::builder()
             .status(StatusCode::NOT_FOUND)
-            .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+            .header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )
             .body(Body::from(
                 r#"{"error":{"code":"not_found","message":"Not found"}}"#,
             ))

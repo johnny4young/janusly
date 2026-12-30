@@ -336,14 +336,20 @@ pub async fn list_recovery_queue(
 
     match q.sort {
         "oldest" => qb.push(" ORDER BY dl.created_at ASC, dl.id ASC"),
-        "severity" => qb.push(" ORDER BY ri.severity ASC NULLS LAST, dl.created_at DESC, dl.id DESC"),
-        "sla" => qb.push(" ORDER BY ri.sla_target_at ASC NULLS LAST, dl.created_at DESC, dl.id DESC"),
+        "severity" => {
+            qb.push(" ORDER BY ri.severity ASC NULLS LAST, dl.created_at DESC, dl.id DESC")
+        }
+        "sla" => {
+            qb.push(" ORDER BY ri.sla_target_at ASC NULLS LAST, dl.created_at DESC, dl.id DESC")
+        }
         _ => qb.push(" ORDER BY dl.created_at DESC, dl.id DESC"),
     };
     qb.push(" LIMIT ");
     qb.push_bind(q.limit);
 
-    qb.build_query_as::<RecoveryQueueDbRow>().fetch_all(pool).await
+    qb.build_query_as::<RecoveryQueueDbRow>()
+        .fetch_all(pool)
+        .await
 }
 
 pub async fn list_recovery_cases(

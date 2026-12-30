@@ -1,27 +1,25 @@
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, TimeZone, Utc};
 use janusly_core::agentsession::{
-    build_session_draft, convertibility, project, read_status, safe_observed_name,
-    workflow_draft_digest, EventRow, SessionDraftError, MAX_STORED_PER_SESSION,
+    EventRow, MAX_STORED_PER_SESSION, SessionDraftError, build_session_draft, convertibility,
+    project, read_status, safe_observed_name, workflow_draft_digest,
 };
 use janusly_core::rbac::{Mode, Role};
 use janusly_core::wire::format_rfc3339_nano;
 use janusly_core::workflow::parse_workflow;
 use janusly_db::agent_sessions::{self as db_as, AgentSessionRow, NewSessionWorkflowDraft};
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, AuthResolver, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
-use crate::routes::{
-    agent_creator_excluded, authenticate_and_gate, query_first, query_pairs,
-};
+use crate::response::{OpResult, write_unversioned, write_versioned};
+use crate::routes::{agent_creator_excluded, authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
 const DEFAULT_PAGE: i32 = 25;
@@ -148,11 +146,17 @@ pub async fn decide_gate_v1(
             Ok(c) => c,
             Err(res) => return res,
         };
-    write_versioned(&req_id, decide_gate_core(&state, &ctx, &gate_id, body).await)
+    write_versioned(
+        &req_id,
+        decide_gate_core(&state, &ctx, &gate_id, body).await,
+    )
 }
 
 fn is_person_mode(mode: Mode) -> bool {
-    matches!(mode, Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession)
+    matches!(
+        mode,
+        Mode::DevHeaders | Mode::Supabase | Mode::JanuslySession
+    )
 }
 
 async fn holds(resolver: &AuthResolver, ctx: &AuthContext, permission: &str, rank: Role) -> bool {
@@ -285,17 +289,13 @@ async fn session_map_core(state: &AppState, ctx: &AuthContext, session_id: &str)
         );
     };
 
-    let raw_events = match db_as::list_agent_session_events(
-        pool,
-        &ctx.org_id,
-        &row.id,
-        MAX_STORED_PER_SESSION,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return OpResult::internal_error(),
-    };
+    let raw_events =
+        match db_as::list_agent_session_events(pool, &ctx.org_id, &row.id, MAX_STORED_PER_SESSION)
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return OpResult::internal_error(),
+        };
 
     let events: Vec<EventRow> = raw_events
         .into_iter()
@@ -358,7 +358,8 @@ async fn pending_gates(
     now: DateTime<Utc>,
 ) -> Result<Vec<Value>, sqlx::Error> {
     let pool = resolver.pool();
-    let rows = db_as::list_pending_agent_gates_for_session(pool, &ctx.org_id, session_id, now).await?;
+    let rows =
+        db_as::list_pending_agent_gates_for_session(pool, &ctx.org_id, session_id, now).await?;
     let decider = !rows.is_empty()
         && is_person_mode(ctx.mode)
         && holds(resolver, ctx, "agents.write", Role::Editor).await;
@@ -609,19 +610,13 @@ pub async fn to_draft_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        SESSION_DRAFT_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, SESSION_DRAFT_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     write_unversioned(to_draft_core(&state, &ctx, &session_id).await)
 }
 
@@ -633,19 +628,13 @@ pub async fn to_draft_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let ctx = match authenticate_and_gate(
-        &state,
-        &method,
-        &uri,
-        &headers,
-        &req_id,
-        SESSION_DRAFT_GATE,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(res) => return res,
-    };
+    let ctx =
+        match authenticate_and_gate(&state, &method, &uri, &headers, &req_id, SESSION_DRAFT_GATE)
+            .await
+        {
+            Ok(c) => c,
+            Err(res) => return res,
+        };
     write_versioned(&req_id, to_draft_core(&state, &ctx, &session_id).await)
 }
 
@@ -754,8 +743,7 @@ async fn to_draft_core(state: &AppState, ctx: &AuthContext, session_id: &str) ->
     let conversion = convertibility(&events);
 
     if let Some(row) = existing {
-        let doc_val: Value =
-            serde_json::from_str(row.document.0.get()).unwrap_or(Value::Null);
+        let doc_val: Value = serde_json::from_str(row.document.0.get()).unwrap_or(Value::Null);
         return OpResult::ok(&serde_json::json!({
             "draftId": row.id,
             "workflowId": row.workflow_id,
@@ -806,13 +794,9 @@ async fn to_draft_core(state: &AppState, ctx: &AuthContext, session_id: &str) ->
     {
         Ok(Some(row)) => (row, built, false),
         Ok(None) => {
-            let Ok(Some(row)) = db_as::get_workflow_draft_by_origin(
-                pool,
-                &ctx.org_id,
-                &ctx.user_id,
-                &session.id,
-            )
-            .await
+            let Ok(Some(row)) =
+                db_as::get_workflow_draft_by_origin(pool, &ctx.org_id, &ctx.user_id, &session.id)
+                    .await
             else {
                 return OpResult::internal_error();
             };

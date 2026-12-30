@@ -2,24 +2,30 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Extension, State};
-use axum::http::{header, HeaderMap, Method, Response, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, Response, StatusCode, Uri, header};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use janusly_core::agentclient::{
-    ceiling_permissions, ceiling_tools_sorted, is_well_formed_token, mcp_write_permission,
-    missing_permissions, parse_capabilities, token_digest, Capability,
+    Capability, ceiling_permissions, ceiling_tools_sorted, is_well_formed_token,
+    mcp_write_permission, missing_permissions, parse_capabilities, token_digest,
 };
 use janusly_core::agentsession::{
-    build_session_draft, convertibility, safe_observed_name, workflow_draft_digest, EventRow,
-    SessionDraftError, MAX_STORED_PER_SESSION,
+    EventRow, MAX_STORED_PER_SESSION, SessionDraftError, build_session_draft, convertibility,
+    safe_observed_name, workflow_draft_digest,
 };
 use janusly_core::authoring::{
-    bind_proposal, bind_workflow_json, compile_brief, deterministic_workflow,
-    proposal_generation_prompt, Binding, BindingReport, CompileBriefRequest, IntentBrief,
+    Binding, BindingReport, CompileBriefRequest, IntentBrief, bind_proposal, bind_workflow_json,
+    compile_brief, deterministic_workflow, proposal_generation_prompt,
 };
-use janusly_core::hookwire::{PublishCheck, PublishFixture, PublishFixtureExpectation, PublishFixtureRun};
+use janusly_core::hookwire::{
+    PublishCheck, PublishFixture, PublishFixtureExpectation, PublishFixtureRun,
+};
 use janusly_core::mcp_protocol::{
+    CEILING_CAPABILITIES, MAX_DRAFT_RUNS_PER_HOUR, MAX_MCP_ERROR_SUMMARY_RUNES,
+    MAX_MCP_PROPOSAL_ISSUES, MAX_MCP_REQUEST_BYTES, MAX_MCP_RESPONSE_BYTES,
+    MAX_MCP_VERSIONS_LISTED, MAX_MCP_WORKFLOW_DOCUMENT_BYTES, MAX_QUALIFICATIONS_PER_HOUR,
+    MCP_WRITES_CONSENT, MCP_WRITES_SETTING, TEMPLATE_GUIDE, WORKFLOW_DOCUMENT_SHAPE,
     actionable_issues, assurance_projection, audit_tool_name, bounded_mcp_text,
     bounded_output_value, call_subject, catalog_read_checks, effect_nodes, forwarded_plain_http,
     host_allowed, is_json_batch, is_valid_credential_name, known_mcp_tool, mcp_binding_report_view,
@@ -28,32 +34,27 @@ use janusly_core::mcp_protocol::{
     parse_publish_fixtures, publish_wait_message, safe_error_projection, scalar_string,
     scrub_secret_shapes_value, static_publish_checks, string_slice_view, stub_required,
     token_in_query, valid_mcp_identifier, valid_optional_mcp_cursor, valid_optional_mcp_identifier,
-    validation_issue_views, write_gate_refused_by, www_authenticate_header, CEILING_CAPABILITIES,
-    MAX_DRAFT_RUNS_PER_HOUR, MAX_MCP_ERROR_SUMMARY_RUNES, MAX_MCP_PROPOSAL_ISSUES,
-    MAX_MCP_REQUEST_BYTES, MAX_MCP_RESPONSE_BYTES, MAX_MCP_VERSIONS_LISTED,
-    MAX_MCP_WORKFLOW_DOCUMENT_BYTES, MAX_QUALIFICATIONS_PER_HOUR, MCP_WRITES_CONSENT,
-    MCP_WRITES_SETTING, TEMPLATE_GUIDE, WORKFLOW_DOCUMENT_SHAPE,
+    validation_issue_views, write_gate_refused_by, www_authenticate_header,
 };
 use janusly_core::oauth::resolve_oauth_issuer_from_env;
-use janusly_core::ops_rollout::{resolve_recovery_autonomy_profile, RecoveryFailureClass};
+use janusly_core::ops_rollout::{RecoveryFailureClass, resolve_recovery_autonomy_profile};
 use janusly_core::rbac::{Mode, Source};
 use janusly_core::reports::ActionSurface;
 use janusly_core::semantic_recovery::{
     parse_semantic_recovery_candidate_payload, parse_semantic_recovery_validation_payload,
 };
 use janusly_core::tools::{
-    catalog_digest, sanitize_operator_reason, AuthoringCatalog, MAX_OPERATOR_REASON_RUNES,
-    WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER, WORKFLOW_STATUS_PAUSED_MANUAL,
+    AuthoringCatalog, MAX_OPERATOR_REASON_RUNES, WORKFLOW_STATUS_PAUSED_CIRCUIT_BREAKER,
+    WORKFLOW_STATUS_PAUSED_MANUAL, catalog_digest, sanitize_operator_reason,
 };
 use janusly_core::wire::format_rfc3339_nano;
 use janusly_core::workflow::{
-    canonical_workflow_document, check_workflow_readiness, compute_shrinks,
-    extract_workflow_schedules, parse_workflow, reaches_out, DomainIssue, ReadinessOptions,
-    Workflow,
+    DomainIssue, ReadinessOptions, Workflow, canonical_workflow_document, check_workflow_readiness,
+    compute_shrinks, extract_workflow_schedules, parse_workflow, reaches_out,
 };
-use janusly_core::workflow_validate::{validate_workflow, CODE_NODE_TYPE_NOT_EXECUTABLE};
+use janusly_core::workflow_validate::{CODE_NODE_TYPE_NOT_EXECUTABLE, validate_workflow};
 use janusly_db::agent_sessions::{self as db_as, AgentClientAuthRow, NewSessionWorkflowDraft};
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::mcp_server::{self as db_mcp, WorkflowDraftFullRow};
 use janusly_db::ops_rollout::{self as db_or, RecoveryCaseArtifactRow, RecoveryCaseDetailRow};
 use janusly_db::org_admin as db_org;
@@ -64,29 +65,29 @@ use janusly_db::workflow_lifecycle::{
     self as db_wl, PreparedRollback, ReactivateWorkflowError, RollbackWorkflowError,
     SaveWorkflowVersionError, SaveWorkflowVersionParams, ScheduleSyncEntry,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::auth::{AuthContext, AuthResolver};
 use crate::ratelimit::RateLimitOptions;
-use crate::response::{write_unversioned, OpResult};
-use crate::routes::org_catalog::{lookup_coalesce, LookupError};
+use crate::response::{OpResult, write_unversioned};
+use crate::routes::org_catalog::{LookupError, lookup_coalesce};
 use crate::routes::publish_requests::settle_qualification_if_running;
 use crate::routes::reports::build_operations_brief;
 use crate::routes::workflow_lifecycle::build_authoring_catalog;
 use crate::run_engine::{
-    admit_and_start_run, cancel_run_with_result, redrive_dead_letter_with_options, resume_workflow,
     CancelRunError, DraftTestSpec, RedriveError, RedriveOptions, ResumeWorkflowError,
-    StartAdmissionRequest, StartFailure,
+    StartAdmissionRequest, StartFailure, admit_and_start_run, cancel_run_with_result,
+    redrive_dead_letter_with_options, resume_workflow,
 };
 use crate::semantic_recovery_engine::{
-    create_recovery_candidates, diagnose_recovery_case, optional_recovery_diagnosis_enrichment,
-    resolve_semantic_outcome_case, validate_recovery_case_candidate, ManualReplacementInput,
-    SemanticRecoveryError,
+    ManualReplacementInput, SemanticRecoveryError, create_recovery_candidates,
+    diagnose_recovery_case, optional_recovery_diagnosis_enrichment, resolve_semantic_outcome_case,
+    validate_recovery_case_candidate,
 };
-use crate::AppState;
 
 const SYSTEM_ORG_ID: &str = "system";
 const RECEIPT_LIFETIME_HOURS: i64 = 24;
@@ -121,7 +122,8 @@ fn json_response(status: StatusCode, value: &Value) -> Response<Body> {
 }
 
 fn resource_metadata_url_from_env() -> Option<String> {
-    resolve_oauth_issuer_from_env().map(|issuer| format!("{issuer}/.well-known/oauth-protected-resource/mcp"))
+    resolve_oauth_issuer_from_env()
+        .map(|issuer| format!("{issuer}/.well-known/oauth-protected-resource/mcp"))
 }
 
 fn guard_http(headers: &HeaderMap, uri: &Uri) -> Option<Response<Body>> {
@@ -340,7 +342,9 @@ async fn authenticate_mcp(
                     None,
                 );
                 let mut resp = write_unversioned(res);
-                if let Ok(hv) = axum::http::HeaderValue::from_str(&limit_err.retry_after_sec.to_string()) {
+                if let Ok(hv) =
+                    axum::http::HeaderValue::from_str(&limit_err.retry_after_sec.to_string())
+                {
                     resp.headers_mut().insert(header::RETRY_AFTER, hv);
                 }
                 return Err(resp);
@@ -810,10 +814,7 @@ impl<'a> McpCallContext<'a> {
                 )
                 .await;
         };
-        let raw_name = params_obj
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let raw_name = params_obj.get("name").and_then(Value::as_str).unwrap_or("");
         let tool_name = audit_tool_name(raw_name);
         let raw_bytes = serde_json::to_vec(&params).unwrap_or_default();
         if raw_bytes.len() > MAX_MCP_REQUEST_BYTES {
@@ -876,7 +877,8 @@ impl<'a> McpCallContext<'a> {
         tool_name: &str,
         permission: &str,
     ) -> Result<(), ToolResult> {
-        self.guard_tool_any(decision, tool_name, &[permission]).await
+        self.guard_tool_any(decision, tool_name, &[permission])
+            .await
     }
 
     async fn guard_write(
@@ -907,7 +909,10 @@ impl<'a> McpCallContext<'a> {
                 "agent client lacks a capability that includes {tool_name}; agent.info lists the tools it can call."
             );
             if write {
-                refused_by = Some(write_gate_refused_by("blocked_by_ceiling", CEILING_CAPABILITIES));
+                refused_by = Some(write_gate_refused_by(
+                    "blocked_by_ceiling",
+                    CEILING_CAPABILITIES,
+                ));
             }
         }
         if allowed {
@@ -943,7 +948,10 @@ impl<'a> McpCallContext<'a> {
                 reason = format!(
                     "MCP writes are disabled at the process level ({MCP_WRITES_SETTING} is not 'true')."
                 );
-                refused_by = Some(write_gate_refused_by("blocked_by_server", MCP_WRITES_SETTING));
+                refused_by = Some(write_gate_refused_by(
+                    "blocked_by_server",
+                    MCP_WRITES_SETTING,
+                ));
             } else {
                 let consented = match db_org::get_org_config_value(
                     self.pool,
@@ -960,8 +968,10 @@ impl<'a> McpCallContext<'a> {
                     reason = format!(
                         "MCP writes are not consented for this organization ({MCP_WRITES_CONSENT} is false)."
                     );
-                    refused_by =
-                        Some(write_gate_refused_by("blocked_by_consent", MCP_WRITES_CONSENT));
+                    refused_by = Some(write_gate_refused_by(
+                        "blocked_by_consent",
+                        MCP_WRITES_CONSENT,
+                    ));
                 }
             }
         }
@@ -1153,7 +1163,9 @@ impl<'a> McpCallContext<'a> {
             return Ok(catalog);
         }
         let set = self.scope_set().await?;
-        catalog.subworkflows.retain(|s| set.contains(&s.workflow_id));
+        catalog
+            .subworkflows
+            .retain(|s| set.contains(&s.workflow_id));
         catalog.version = catalog_digest(&catalog);
         Ok(catalog)
     }
@@ -1303,7 +1315,10 @@ impl<'a> McpCallContext<'a> {
             .iter()
             .map(|c| c.as_str())
             .collect();
-        let missing = missing_permissions(&self.principal.capabilities, Some(&self.principal.permissions));
+        let missing = missing_permissions(
+            &self.principal.capabilities,
+            Some(&self.principal.permissions),
+        );
         ToolResult::ok(json!({
             "kind": "agent",
             "clientId": self.principal.client_id,
@@ -1334,7 +1349,10 @@ impl<'a> McpCallContext<'a> {
         } else {
             "workflows.read"
         };
-        if let Err(err) = self.guard_tool(decision, "catalog.describe", permission).await {
+        if let Err(err) = self
+            .guard_tool(decision, "catalog.describe", permission)
+            .await
+        {
             return err;
         }
         if !tool_name.is_empty() && section != "tools" {
@@ -1383,7 +1401,9 @@ impl<'a> McpCallContext<'a> {
                         })
                         .collect();
                     view.insert("tools".to_owned(), json!(tools));
-                } else if let Some(found) = catalog.builtin_tools.iter().find(|t| t.name == tool_name) {
+                } else if let Some(found) =
+                    catalog.builtin_tools.iter().find(|t| t.name == tool_name)
+                {
                     view.insert(
                         "tool".to_owned(),
                         serde_json::to_value(found).unwrap_or(Value::Null),
@@ -1559,28 +1579,29 @@ impl<'a> McpCallContext<'a> {
             source: "mcp",
             schedules: &schedules,
         };
-        let committed = match db_wl::save_workflow_version(self.pool, &params, || {
-            Uuid::new_v4().to_string()
-        })
-        .await
-        {
-            Ok(res) => res,
-            Err(SaveWorkflowVersionError::NotFound) => return ToolResult::expected("workflow not found"),
-            Err(SaveWorkflowVersionError::IdTaken) => {
-                return ToolResult::expected("workflow id is already taken");
-            }
-            Err(SaveWorkflowVersionError::RolloutActive) => {
-                return ToolResult::expected(
-                    "finish the active workflow rollout before saving a new version",
-                );
-            }
-            Err(SaveWorkflowVersionError::Conflict) => {
-                return ToolResult::expected(
-                    "concurrent workflow save conflict; retry with the latest workflow state",
-                );
-            }
-            Err(_) => return ToolResult::expected("workflow save failed"),
-        };
+        let committed =
+            match db_wl::save_workflow_version(self.pool, &params, || Uuid::new_v4().to_string())
+                .await
+            {
+                Ok(res) => res,
+                Err(SaveWorkflowVersionError::NotFound) => {
+                    return ToolResult::expected("workflow not found");
+                }
+                Err(SaveWorkflowVersionError::IdTaken) => {
+                    return ToolResult::expected("workflow id is already taken");
+                }
+                Err(SaveWorkflowVersionError::RolloutActive) => {
+                    return ToolResult::expected(
+                        "finish the active workflow rollout before saving a new version",
+                    );
+                }
+                Err(SaveWorkflowVersionError::Conflict) => {
+                    return ToolResult::expected(
+                        "concurrent workflow save conflict; retry with the latest workflow state",
+                    );
+                }
+                Err(_) => return ToolResult::expected("workflow save failed"),
+            };
         self.write_audit(
             "workflow.saved",
             Some("workflow"),
@@ -1754,7 +1775,10 @@ impl<'a> McpCallContext<'a> {
                 return ToolResult::expected(format!("{code}: {message}"));
             }
             Err(StartFailure::InputInvalid(errs)) => {
-                return ToolResult::expected(format!("Input validation failed: {}", errs.join("; ")));
+                return ToolResult::expected(format!(
+                    "Input validation failed: {}",
+                    errs.join("; ")
+                ));
             }
             Err(_) => return ToolResult::Internal("start run failed"),
         };
@@ -1967,10 +1991,12 @@ impl<'a> McpCallContext<'a> {
         if has_more {
             rows.truncate(page.limit as usize);
         }
-        let next_cursor = has_more.then(|| {
-            rows.last()
-                .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
-        }).flatten();
+        let next_cursor = has_more
+            .then(|| {
+                rows.last()
+                    .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
+            })
+            .flatten();
         let items: Vec<Value> = rows
             .into_iter()
             .map(|r| {
@@ -2047,10 +2073,12 @@ impl<'a> McpCallContext<'a> {
         if has_more {
             rows.truncate(page.limit as usize);
         }
-        let next_cursor = has_more.then(|| {
-            rows.last()
-                .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
-        }).flatten();
+        let next_cursor = has_more
+            .then(|| {
+                rows.last()
+                    .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
+            })
+            .flatten();
         let items: Vec<Value> = rows
             .into_iter()
             .map(|r| {
@@ -2094,13 +2122,12 @@ impl<'a> McpCallContext<'a> {
             Ok(false) => return ToolResult::expected("workflow not found"),
             Err(()) => return ToolResult::Internal("scope lookup failed"),
         }
-        let workflow = match db_mcp::get_active_workflow_basic(self.pool, self.org_id(), workflow_id)
-            .await
-        {
-            Ok(Some(w)) => w,
-            Ok(None) => return ToolResult::expected("workflow not found"),
-            Err(_) => return ToolResult::Internal("workflow lookup failed"),
-        };
+        let workflow =
+            match db_mcp::get_active_workflow_basic(self.pool, self.org_id(), workflow_id).await {
+                Ok(Some(w)) => w,
+                Ok(None) => return ToolResult::expected("workflow not found"),
+                Err(_) => return ToolResult::Internal("workflow lookup failed"),
+            };
         let version = match db_mcp::list_workflow_versions_mcp(
             self.pool,
             self.org_id(),
@@ -2129,7 +2156,10 @@ impl<'a> McpCallContext<'a> {
             Ok(wf) => {
                 let mut payload = assurance_projection(&wf, &readiness_options());
                 payload.insert("workflowId".to_owned(), json!(workflow.id));
-                payload.insert("name".to_owned(), json!(bounded_mcp_text(&workflow.name, 240)));
+                payload.insert(
+                    "name".to_owned(),
+                    json!(bounded_mcp_text(&workflow.name, 240)),
+                );
                 payload.insert("versionId".to_owned(), json!(version.id));
                 payload.insert("version".to_owned(), json!(version.version));
                 ToolResult::ok(Value::Object(payload))
@@ -2191,10 +2221,12 @@ impl<'a> McpCallContext<'a> {
         if has_more {
             rows.truncate(page.limit as usize);
         }
-        let next_cursor = has_more.then(|| {
-            rows.last()
-                .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
-        }).flatten();
+        let next_cursor = has_more
+            .then(|| {
+                rows.last()
+                    .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
+            })
+            .flatten();
         let items: Vec<Value> = rows
             .into_iter()
             .map(|r| {
@@ -2260,7 +2292,10 @@ impl<'a> McpCallContext<'a> {
             }
             Err(RedriveError::LoopConfirmation(confirm)) => {
                 let mut report = Map::new();
-                report.insert("code".to_owned(), json!("loop_replay_confirmation_required"));
+                report.insert(
+                    "code".to_owned(),
+                    json!("loop_replay_confirmation_required"),
+                );
                 report.insert("reason".to_owned(), json!(confirm.reason));
                 report.insert(
                     "loopProgress".to_owned(),
@@ -2465,8 +2500,14 @@ impl<'a> McpCallContext<'a> {
                     "workflows.list shows the workflows you can change; omit workflowId to propose a new one.",
                 );
             }
-            match db_mcp::list_workflow_versions_mcp(self.pool, self.org_id(), &workflow_id, None, 1)
-                .await
+            match db_mcp::list_workflow_versions_mcp(
+                self.pool,
+                self.org_id(),
+                &workflow_id,
+                None,
+                1,
+            )
+            .await
             {
                 Ok(rows) => {
                     if let Some(latest) = rows.into_iter().next() {
@@ -2767,7 +2808,10 @@ impl<'a> McpCallContext<'a> {
         args: &Map<String, Value>,
         decision: &mut ToolInvocationDecision,
     ) -> ToolResult {
-        if let Err(err) = self.guard_tool(decision, "drafts.get", "workflows.read").await {
+        if let Err(err) = self
+            .guard_tool(decision, "drafts.get", "workflows.read")
+            .await
+        {
             return err;
         }
         let draft_id = str_arg(args, "draftId");
@@ -2776,7 +2820,8 @@ impl<'a> McpCallContext<'a> {
             Err(err) => return err,
         };
         let doc: Value = serde_json::from_str(draft.document.0.get()).unwrap_or(Value::Null);
-        let fixtures: Value = serde_json::from_str(draft.fixtures.0.get()).unwrap_or_else(|_| json!([]));
+        let fixtures: Value =
+            serde_json::from_str(draft.fixtures.0.get()).unwrap_or_else(|_| json!([]));
         ToolResult::ok(json!({
             "draftId": draft.id,
             "workflowId": draft.workflow_id,
@@ -2839,10 +2884,12 @@ impl<'a> McpCallContext<'a> {
         if has_more {
             rows.truncate(page.limit as usize);
         }
-        let next_cursor = has_more.then(|| {
-            rows.last()
-                .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
-        }).flatten();
+        let next_cursor = has_more
+            .then(|| {
+                rows.last()
+                    .map(|r| format!("{}|{}", format_rfc3339_nano(r.created_at), r.id))
+            })
+            .flatten();
         let items: Vec<Value> = rows
             .into_iter()
             .map(|r| {
@@ -2912,12 +2959,14 @@ impl<'a> McpCallContext<'a> {
                     status: "running".to_owned(),
                     detail: String::new(),
                 }),
-                Err(StartFailure::Rejection { code, message, .. }) => runs.push(PublishFixtureRun {
-                    fixture: fixture.name.clone(),
-                    run_id: String::new(),
-                    status: "failed".to_owned(),
-                    detail: format!("{code}: {message}"),
-                }),
+                Err(StartFailure::Rejection { code, message, .. }) => {
+                    runs.push(PublishFixtureRun {
+                        fixture: fixture.name.clone(),
+                        run_id: String::new(),
+                        status: "failed".to_owned(),
+                        detail: format!("{code}: {message}"),
+                    })
+                }
                 Err(_) => {
                     for run in &runs {
                         if !run.run_id.is_empty() {
@@ -3058,7 +3107,8 @@ impl<'a> McpCallContext<'a> {
         let Ok(catalog) = self.tenant_catalog().await else {
             return ToolResult::Internal("catalog lookup failed");
         };
-        let checks = static_publish_checks(&wf, &doc_val, &fixtures, &catalog, &readiness_options());
+        let checks =
+            static_publish_checks(&wf, &doc_val, &fixtures, &catalog, &readiness_options());
         let all_passed = checks.iter().all(PublishCheck::is_passed);
         let (status, runs, completed_at) = if all_passed {
             let Ok(recent_r) =
@@ -3135,12 +3185,17 @@ impl<'a> McpCallContext<'a> {
         if !valid_mcp_identifier(qualification_id) {
             return Err(not_found());
         }
-        let receipt =
-            match db_pr::get_draft_qualification(self.pool, self.org_id(), qualification_id).await {
-                Ok(Some(r)) => r,
-                Ok(None) => return Err(not_found()),
-                Err(_) => return Err(ToolResult::Internal("qualification lookup failed")),
-            };
+        let receipt = match db_pr::get_draft_qualification(
+            self.pool,
+            self.org_id(),
+            qualification_id,
+        )
+        .await
+        {
+            Ok(Some(r)) => r,
+            Ok(None) => return Err(not_found()),
+            Err(_) => return Err(ToolResult::Internal("qualification lookup failed")),
+        };
         let draft = match self.load_draft(&receipt.draft_id).await {
             Ok(d) => d,
             Err(ToolResult::Internal(m)) => return Err(ToolResult::Internal(m)),
@@ -3324,7 +3379,12 @@ impl<'a> McpCallContext<'a> {
                     );
                 }
                 Err(SaveWorkflowVersionError::NotFound | SaveWorkflowVersionError::IdTaken) => {
-                    return ToolResult::gate_error("not_found", "workflow not found", "/draftId", "");
+                    return ToolResult::gate_error(
+                        "not_found",
+                        "workflow not found",
+                        "/draftId",
+                        "",
+                    );
                 }
                 Err(_) => return ToolResult::Internal("publish save failed"),
             };
@@ -3443,7 +3503,10 @@ impl<'a> McpCallContext<'a> {
         view.insert("publishRequestId".to_owned(), json!(req_row.id));
         view.insert("reasons".to_owned(), json!(reasons));
         view.insert("message".to_owned(), json!(publish_wait_message(&reasons)));
-        view.insert("expiresAt".to_owned(), json!(format_rfc3339_secs(req_row.expires_at)));
+        view.insert(
+            "expiresAt".to_owned(),
+            json!(format_rfc3339_secs(req_row.expires_at)),
+        );
         view.insert(
             "next".to_owned(),
             json!("a person with workflows.write approves it in Janusly; poll publish.status"),
@@ -3490,12 +3553,12 @@ impl<'a> McpCallContext<'a> {
         if !valid_mcp_identifier(req_id) {
             return not_found();
         }
-        let req_row = match db_mcp::get_publish_request_by_id(self.pool, self.org_id(), req_id).await
-        {
-            Ok(Some(r)) => r,
-            Ok(None) => return not_found(),
-            Err(_) => return ToolResult::Internal("publish request lookup failed"),
-        };
+        let req_row =
+            match db_mcp::get_publish_request_by_id(self.pool, self.org_id(), req_id).await {
+                Ok(Some(r)) => r,
+                Ok(None) => return not_found(),
+                Err(_) => return ToolResult::Internal("publish request lookup failed"),
+            };
         if req_row.requested_by != self.actor_id {
             match self.workflow_visible(&req_row.workflow_id).await {
                 Ok(true) => {}
@@ -3601,7 +3664,11 @@ impl<'a> McpCallContext<'a> {
         {
             return err;
         }
-        if serde_json::to_vec(args).map(|b| b.len()).unwrap_or(usize::MAX) > MAX_MCP_REQUEST_BYTES {
+        if serde_json::to_vec(args)
+            .map(|b| b.len())
+            .unwrap_or(usize::MAX)
+            > MAX_MCP_REQUEST_BYTES
+        {
             return ToolResult::expected(
                 "workflow proposal request is invalid or exceeds 256000 bytes",
             );
@@ -3695,7 +3762,8 @@ impl<'a> McpCallContext<'a> {
             .get("includeDocument")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if include_doc && workflow.is_some()
+        if include_doc
+            && workflow.is_some()
             && let Some(doc_val) = document.as_ref()
         {
             view.insert("document".to_owned(), scrub_secret_shapes_value(doc_val));
@@ -3787,7 +3855,9 @@ impl<'a> McpCallContext<'a> {
         if !valid_mcp_identifier(case_id) || expected_revision < 1 {
             return ToolResult::expected("caseId and a positive expectedRevision are required");
         }
-        if serde_json::to_vec(args).map(|b| b.len()).unwrap_or(usize::MAX)
+        if serde_json::to_vec(args)
+            .map(|b| b.len())
+            .unwrap_or(usize::MAX)
             > MAX_MCP_WORKFLOW_DOCUMENT_BYTES
         {
             return ToolResult::expected("recovery request is invalid or exceeds 128000 bytes");
@@ -3961,7 +4031,8 @@ impl<'a> McpCallContext<'a> {
             Ok(Some(a)) if a.kind == "candidate" => a,
             _ => return ToolResult::expected("recovery case conflict"),
         };
-        let Ok(candidate) = parse_semantic_recovery_candidate_payload(artifact.payload_json.0.get())
+        let Ok(candidate) =
+            parse_semantic_recovery_candidate_payload(artifact.payload_json.0.get())
         else {
             return ToolResult::expected("recovery candidate is invalid");
         };
@@ -4081,7 +4152,10 @@ impl<'a> McpCallContext<'a> {
             .collect();
         let mut view = Map::new();
         view.insert("workflowId".to_owned(), json!(workflow_id));
-        view.insert("name".to_owned(), json!(bounded_mcp_text(&parent.name, 240)));
+        view.insert(
+            "name".to_owned(),
+            json!(bounded_mcp_text(&parent.name, 240)),
+        );
         view.insert("status".to_owned(), json!(parent.status));
         view.insert("versions".to_owned(), Value::Array(versions));
         view.insert("schedules".to_owned(), Value::Array(schedules));
@@ -4173,7 +4247,9 @@ impl<'a> McpCallContext<'a> {
                 return ToolResult::expected("workflow not found");
             }
             Err(RollbackWorkflowError::SourceVersionNotFound) => {
-                return ToolResult::expected("source version not found; workflows.get lists versions");
+                return ToolResult::expected(
+                    "source version not found; workflows.get lists versions",
+                );
             }
             Err(RollbackWorkflowError::VersionMalformed) => {
                 return ToolResult::expected("source version is malformed");
@@ -4258,7 +4334,10 @@ impl<'a> McpCallContext<'a> {
                 Err(ReactivateWorkflowError::NotFound) => {
                     return ToolResult::expected("workflow not found or already active");
                 }
-                Err(ReactivateWorkflowError::VersionMalformed | ReactivateWorkflowError::ScheduleError(_)) => {
+                Err(
+                    ReactivateWorkflowError::VersionMalformed
+                    | ReactivateWorkflowError::ScheduleError(_),
+                ) => {
                     return ToolResult::expected("latest workflow version is malformed");
                 }
                 Err(ReactivateWorkflowError::Db(_)) => {
@@ -4369,7 +4448,9 @@ impl<'a> McpCallContext<'a> {
         let auth_ctx = self.auth_context();
         let (outcome, lifted) = match resume_workflow(self.pool, &auth_ctx, workflow_id).await {
             Ok(v) => v,
-            Err(ResumeWorkflowError::NotFound) => return ToolResult::expected("workflow not found"),
+            Err(ResumeWorkflowError::NotFound) => {
+                return ToolResult::expected("workflow not found");
+            }
             Err(ResumeWorkflowError::BreakerNeedsPerson) => {
                 return ToolResult::gate_error(
                     "permission_denied",
@@ -4386,8 +4467,13 @@ impl<'a> McpCallContext<'a> {
             Err(ResumeWorkflowError::Internal) => return ToolResult::Internal("resume failed"),
         };
         if lifted == WORKFLOW_STATUS_PAUSED_MANUAL {
-            self.write_audit("workflow.resumed", Some("workflow"), Some(workflow_id), None)
-                .await;
+            self.write_audit(
+                "workflow.resumed",
+                Some("workflow"),
+                Some(workflow_id),
+                None,
+            )
+            .await;
         }
         if outcome.backfilled > 0 || outcome.failed > 0 {
             self.write_audit(
@@ -4445,7 +4531,10 @@ impl<'a> McpCallContext<'a> {
         let mut view = Map::new();
         view.insert("runId".to_owned(), json!(run.id));
         view.insert("status".to_owned(), json!(run.status));
-        view.insert("workflowVersionId".to_owned(), json!(run.workflow_version_id));
+        view.insert(
+            "workflowVersionId".to_owned(),
+            json!(run.workflow_version_id),
+        );
         if node_id.is_empty()
             && let Some(out) = run.output_json.as_ref()
             && !out.0.get().is_empty()
@@ -4642,11 +4731,7 @@ fn mcp_recovery_artifact_view(row: &RecoveryCaseArtifactRow) -> Value {
         "createdAt".to_owned(),
         json!(format_rfc3339_nano(row.created_at)),
     );
-    let payload_str = row
-        .payload_json
-        .as_ref()
-        .map(|j| j.0.get())
-        .unwrap_or("");
+    let payload_str = row.payload_json.as_ref().map(|j| j.0.get()).unwrap_or("");
     match row.kind.as_str() {
         "candidate" => {
             if let Ok(cand) = parse_semantic_recovery_candidate_payload(payload_str) {

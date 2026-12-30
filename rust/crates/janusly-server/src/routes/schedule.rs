@@ -2,15 +2,13 @@ use axum::body::Body;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, Uri};
 use chrono::{Duration, SecondsFormat, TimeZone, Utc};
-use janusly_core::cron::{
-    self, CronFire, MAX_FIRE_ROWS, MAX_HISTORY_DAYS, NEXT_FIRES_COUNT,
-};
+use janusly_core::cron::{self, CronFire, MAX_FIRE_ROWS, MAX_HISTORY_DAYS, NEXT_FIRES_COUNT};
 use janusly_core::rbac::Role;
 use janusly_db::schedule as db_sched;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::auth::RouteGate;
-use crate::response::{write_unversioned, write_versioned, OpResult};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::{authenticate_and_gate, query_first, query_pairs};
 use crate::{AppState, RequestId};
 
@@ -47,9 +45,15 @@ pub async fn get_schedule_preview_v1(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    if let Err(resp) =
-        authenticate_and_gate(&state, &method, &uri, &headers, &request_id.0, WORKFLOWS_READ_GATE)
-            .await
+    if let Err(resp) = authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &request_id.0,
+        WORKFLOWS_READ_GATE,
+    )
+    .await
     {
         return resp;
     }
@@ -64,9 +68,15 @@ pub async fn get_schedule_preview_unversioned(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
-    if let Err(resp) =
-        authenticate_and_gate(&state, &method, &uri, &headers, &request_id.0, WORKFLOWS_READ_GATE)
-            .await
+    if let Err(resp) = authenticate_and_gate(
+        &state,
+        &method,
+        &uri,
+        &headers,
+        &request_id.0,
+        WORKFLOWS_READ_GATE,
+    )
+    .await
     {
         return resp;
     }

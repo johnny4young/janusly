@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use axum::body::Body;
 use http::Request;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use janusly_core::config::ServerConfig;
 use janusly_core::headers::BrowserHeadersPolicy;
@@ -14,9 +14,7 @@ use janusly_core::tokenhmac::SigningKeyRing;
 use janusly_server::auth::{AuthConfig, AuthResolver};
 use janusly_server::background_loops::{BackgroundSupervisor, SupervisorConfig};
 use janusly_server::dag_engine::DagEngine;
-use janusly_server::internal_server::{
-    build_internal_router, BuildIdentity, InternalServerState,
-};
+use janusly_server::internal_server::{BuildIdentity, InternalServerState, build_internal_router};
 use janusly_server::migrate;
 use janusly_server::ratelimit::RateLimiter;
 use janusly_server::routes::status_page::StatusPageCache;
@@ -24,7 +22,7 @@ use janusly_server::routes::system_ops::QueueHealthCache;
 use janusly_server::seed;
 use janusly_server::stream_hub::StreamHub;
 use janusly_server::webdist::WebDist;
-use janusly_server::{build_router, AppState, ReadinessProbe, DEFAULT_READINESS_TIMEOUT};
+use janusly_server::{AppState, DEFAULT_READINESS_TIMEOUT, ReadinessProbe, build_router};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
@@ -204,7 +202,9 @@ async fn run_server() -> Result<(), String> {
     let master_keys = CredentialMasterKeyRing::from_env_optional()
         .map_err(|e| format!("credential root key: {e}"))?;
     if master_keys.is_none() {
-        tracing::info!("credential root key not configured; managed secrets disabled (environment refs only)");
+        tracing::info!(
+            "credential root key not configured; managed secrets disabled (environment refs only)"
+        );
     }
 
     let api_pool = janusly_db::connect_api_pool(&cfg.database_url, cfg.api_pool_size)
@@ -331,9 +331,24 @@ async fn run_server() -> Result<(), String> {
     // Signal background loops immediately so workers stop claiming new work
     // while internal listeners and in-flight work drain.
     supervisor.signal_shutdown();
-    let _ = tokio::time::timeout(Duration::from_secs(5), internal_handle).await;
-    let _ = tokio::time::timeout(Duration::from_secs(15), supervisor.shutdown()).await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), listener_handle).await;
+    let drain_secs = env_usize("JANUSLY_SHUTDOWN_DRAIN_SECONDS", 30, 1, 300) as u64;
+    let mut internal_handle = internal_handle;
+    if tokio::time::timeout(Duration::from_secs(5), &mut internal_handle)
+        .await
+        .is_err()
+    {
+        internal_handle.abort();
+    }
+    supervisor
+        .shutdown_with_timeout(Duration::from_secs(drain_secs))
+        .await;
+    let mut listener_handle = listener_handle;
+    if tokio::time::timeout(Duration::from_secs(5), &mut listener_handle)
+        .await
+        .is_err()
+    {
+        listener_handle.abort();
+    }
     worker_pool.close().await;
     api_pool.close().await;
 

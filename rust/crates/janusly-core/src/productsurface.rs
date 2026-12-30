@@ -4,11 +4,11 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::orgcatalog::is_sensitive_key;
 use crate::orgconfig::scrub_secret_shapes;
-use crate::webhooksig::{parse_header, verify, Posture};
+use crate::webhooksig::{Posture, parse_header, verify};
 use crate::wire::format_millis_utc;
 
 pub const BUILTIN_SNIPPET_PREFIX: &str = "builtin:";
@@ -461,7 +461,9 @@ pub struct LoopProgressSummary {
     pub tool: String,
 }
 
-pub fn parse_recovery_drill_provenance(input_json: Option<&str>) -> Option<RecoveryDrillProvenance> {
+pub fn parse_recovery_drill_provenance(
+    input_json: Option<&str>,
+) -> Option<RecoveryDrillProvenance> {
     let raw = input_json?;
     let parsed: Value = serde_json::from_str(raw).ok()?;
     let drill = parsed.get("drill")?.as_object()?;
@@ -522,7 +524,15 @@ pub fn verify_external_runtime_signature(
         timestamp_millis: false,
         asymmetric_skew_reasons: false,
     };
-    verify(&ts_raw, &candidates, raw_body, secret, now_unix_seconds, &posture).is_ok()
+    verify(
+        &ts_raw,
+        &candidates,
+        raw_body,
+        secret,
+        now_unix_seconds,
+        &posture,
+    )
+    .is_ok()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

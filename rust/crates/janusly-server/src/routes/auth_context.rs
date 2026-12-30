@@ -5,9 +5,9 @@ use janusly_core::rbac::Mode;
 use janusly_db::auth as db_auth;
 use serde::Serialize;
 
-use crate::auth::{check_session_csrf, AuthResolver, Identity};
-use crate::response::{write_identity_unauthorized, write_unversioned, OpResult};
 use crate::AppState;
+use crate::auth::{AuthResolver, Identity, check_session_csrf};
+use crate::response::{OpResult, write_identity_unauthorized, write_unversioned};
 
 const IDENTITY_MEMBERSHIP_LIMIT: usize = 200;
 const IDENTITY_INVITATION_LIMIT: usize = 50;
@@ -236,7 +236,10 @@ pub(crate) async fn build_auth_context(
                     invitations.push(InvitationView {
                         id: inv.id,
                         organization_id: inv.org_id.clone(),
-                        organization_name: display_name(inv.organization_name.as_deref(), &inv.org_id),
+                        organization_name: display_name(
+                            inv.organization_name.as_deref(),
+                            &inv.org_id,
+                        ),
                         role: inv.role,
                     });
                 }

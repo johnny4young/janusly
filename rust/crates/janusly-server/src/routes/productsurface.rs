@@ -1,18 +1,18 @@
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, Response, StatusCode, Uri};
 use chrono::{SecondsFormat, Utc};
-use janusly_core::drills::{build_recovery_drill_outcome, DrillOutcomeFacts};
+use janusly_core::drills::{DrillOutcomeFacts, build_recovery_drill_outcome};
 use janusly_core::hookwire::short_org_hash;
 use janusly_core::orgconfig::scrub_secret_shapes;
 use janusly_core::productsurface::{
+    BUILTIN_SNIPPET_PREFIX, EXTERNAL_RUNTIME_BODY_MAX_BYTES, EXTERNAL_RUNTIME_CREDENTIAL_MAX,
+    EXTERNAL_RUNTIME_NAME_MAX, LoopProgressSummary, ONBOARDING_STEPS, SolutionPack,
     builtin_snippet_exists, builtin_snippets, compose_onboarding_state,
     external_identity_sensitive, get_solution_pack, hidden_onboarding_state,
     is_valid_external_runtime_key, onboarding_step_order, parse_external_runtime_event,
-    parse_recovery_drill_provenance, safe_external_evidence, safe_external_payload,
-    solution_packs, verify_external_runtime_signature, LoopProgressSummary, SolutionPack,
-    BUILTIN_SNIPPET_PREFIX, EXTERNAL_RUNTIME_BODY_MAX_BYTES, EXTERNAL_RUNTIME_CREDENTIAL_MAX,
-    EXTERNAL_RUNTIME_NAME_MAX, ONBOARDING_STEPS,
+    parse_recovery_drill_provenance, safe_external_evidence, safe_external_payload, solution_packs,
+    verify_external_runtime_signature,
 };
 use janusly_core::rbac::Role;
 use janusly_core::wire::{
@@ -22,9 +22,9 @@ use janusly_core::workflow::{
     canonical_workflow_document, extract_workflow_schedules, parse_workflow,
 };
 use janusly_core::workflow_validate::{
-    validate_snippet_body, SnippetMutationBody, VERSION_SOURCE_EDITOR,
+    SnippetMutationBody, VERSION_SOURCE_EDITOR, validate_snippet_body,
 };
-use janusly_db::credentials::{insert_audit_log_row, NewAuditLog};
+use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
 use janusly_db::org_admin as db_org;
 use janusly_db::productsurface::{
     self as db_ps, ExternalEventRecordInput, ExternalRecordOutcome, ExternalRecoveryCaseRow,
@@ -34,18 +34,16 @@ use janusly_db::productsurface::{
 use janusly_db::recovery_extra as db_rec_extra;
 use janusly_db::runs as db_runs;
 use janusly_db::slack_interactions as db_slack;
-use janusly_db::workflow_lifecycle::{
-    self as db_wl, SaveWorkflowVersionParams, ScheduleSyncEntry,
-};
+use janusly_db::workflow_lifecycle::{self as db_wl, SaveWorkflowVersionParams, ScheduleSyncEntry};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
-use crate::response::{write_unversioned, write_versioned, OpResult};
-use crate::routes::credentials::{has_credential_secret_ref, resolve_credential_secret_ref};
+use crate::response::{OpResult, write_unversioned, write_versioned};
 use crate::routes::authenticate_and_gate;
+use crate::routes::credentials::{has_credential_secret_ref, resolve_credential_secret_ref};
 use crate::{AppState, RequestId};
 
 const MAX_BODY_BYTES: usize = 1 << 20;
@@ -379,7 +377,9 @@ pub async fn update_snippet(
     )
     .await;
 
-    write_unversioned(OpResult::ok(&json!({ "snippet": custom_snippet_view(&row) })))
+    write_unversioned(OpResult::ok(
+        &json!({ "snippet": custom_snippet_view(&row) }),
+    ))
 }
 
 pub async fn delete_snippet(
@@ -484,7 +484,10 @@ pub async fn post_snippet_inserted(
     let exists = if builtin {
         builtin_snippet_exists(&id)
     } else {
-        matches!(db_ps::get_snippet(pool, &ctx.org_id, &id).await, Ok(Some(_)))
+        matches!(
+            db_ps::get_snippet(pool, &ctx.org_id, &id).await,
+            Ok(Some(_))
+        )
     };
     if !exists {
         return write_unversioned(OpResult::error(
@@ -566,7 +569,11 @@ async fn pack_view(pool: &PgPool, org_id: &str, pack: &SolutionPack) -> Value {
         .map(|s| json!({ "id": s.id, "label": s.label }))
         .collect();
     let sample_ids: Vec<&str> = pack.sample_payloads.iter().map(|s| s.id.as_str()).collect();
-    let fixture_ids: Vec<&str> = pack.failure_fixtures.iter().map(|f| f.id.as_str()).collect();
+    let fixture_ids: Vec<&str> = pack
+        .failure_fixtures
+        .iter()
+        .map(|f| f.id.as_str())
+        .collect();
     let fixtures: Vec<Value> = pack
         .failure_fixtures
         .iter()
@@ -820,7 +827,8 @@ pub async fn post_workflows_import_pack(
 /* ----------------------------- onboarding ----------------------------- */
 
 async fn load_onboarding_state(pool: &PgPool, ctx: &AuthContext) -> OpResult {
-    if let Ok(Some(raw)) = db_org::get_org_config_value(pool, &ctx.org_id, "onboarding.enabled").await
+    if let Ok(Some(raw)) =
+        db_org::get_org_config_value(pool, &ctx.org_id, "onboarding.enabled").await
         && matches!(serde_json::from_str::<bool>(raw.0.get()), Ok(false))
     {
         return OpResult::ok(&hidden_onboarding_state());
@@ -1089,33 +1097,37 @@ pub(crate) async fn dlq_entry_detail_core(pool: &PgPool, org_id: &str, id: &str)
         Err(_) => return OpResult::internal_error(),
     };
 
-    let loop_progress = match db_ps::get_run_loop_item_summary(pool, org_id, &row.run_id, &row.node_id).await {
-        Ok(Some(s)) if s.has_loop_state => {
-            let fallback_tool = row
-                .node_json
-                .as_ref()
-                .and_then(|j| serde_json::from_str::<LoopNodeTool>(j.0.get()).ok())
-                .map(|n| n.config.tool)
-                .unwrap_or_default();
-            let tool = if s.tool.is_empty() {
-                fallback_tool
-            } else {
-                s.tool
-            };
-            let not_attempted =
-                (s.total_count - s.succeeded_count - s.failed_count - s.unknown_count - s.in_flight_count)
+    let loop_progress =
+        match db_ps::get_run_loop_item_summary(pool, org_id, &row.run_id, &row.node_id).await {
+            Ok(Some(s)) if s.has_loop_state => {
+                let fallback_tool = row
+                    .node_json
+                    .as_ref()
+                    .and_then(|j| serde_json::from_str::<LoopNodeTool>(j.0.get()).ok())
+                    .map(|n| n.config.tool)
+                    .unwrap_or_default();
+                let tool = if s.tool.is_empty() {
+                    fallback_tool
+                } else {
+                    s.tool
+                };
+                let not_attempted = (s.total_count
+                    - s.succeeded_count
+                    - s.failed_count
+                    - s.unknown_count
+                    - s.in_flight_count)
                     .max(0);
-            Some(LoopProgressSummary {
-                total_count: s.total_count,
-                succeeded_count: s.succeeded_count,
-                failed_count: s.failed_count,
-                unknown_count: s.unknown_count,
-                not_attempted_count: not_attempted,
-                tool,
-            })
-        }
-        _ => None,
-    };
+                Some(LoopProgressSummary {
+                    total_count: s.total_count,
+                    succeeded_count: s.succeeded_count,
+                    failed_count: s.failed_count,
+                    unknown_count: s.unknown_count,
+                    not_attempted_count: not_attempted,
+                    tool,
+                })
+            }
+            _ => None,
+        };
 
     let mut drill = None;
     let mut drill_outcome = None;
@@ -1351,7 +1363,9 @@ async fn parse_external_connection_body(
             None,
         )
     };
-    let bytes = to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| invalid())?;
+    let bytes = to_bytes(body, MAX_BODY_BYTES)
+        .await
+        .map_err(|_| invalid())?;
     let parsed: ExternalConnectionBody = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
 
     let name = parsed.name.trim().to_owned();
@@ -1651,8 +1665,7 @@ pub async fn delete_external_runtime(
         return write_unversioned(OpResult::internal_error());
     };
 
-    let Ok(Some(deleted)) =
-        db_ps::delete_external_runtime_connection(pool, &ctx.org_id, &id).await
+    let Ok(Some(deleted)) = db_ps::delete_external_runtime_connection(pool, &ctx.org_id, &id).await
     else {
         return write_unversioned(OpResult::error(
             StatusCode::NOT_FOUND,
@@ -1692,7 +1705,8 @@ pub async fn external_runtime_callback(
         return write_unversioned(OpResult::internal_error());
     };
 
-    let Ok(Some(conn)) = db_ps::get_external_runtime_connection_for_callback(pool, &id).await else {
+    let Ok(Some(conn)) = db_ps::get_external_runtime_connection_for_callback(pool, &id).await
+    else {
         return write_unversioned(OpResult::error(
             StatusCode::NOT_FOUND,
             "external_runtime_not_found",
@@ -1717,9 +1731,14 @@ pub async fn external_runtime_callback(
     )
     .await
     {
-        resolve_credential_secret_ref(pool, state.master_keys.as_ref(), &conn.org_id, &cred.secret_ref)
-            .await
-            .unwrap_or_default()
+        resolve_credential_secret_ref(
+            pool,
+            state.master_keys.as_ref(),
+            &conn.org_id,
+            &cred.secret_ref,
+        )
+        .await
+        .unwrap_or_default()
     } else {
         String::new()
     };

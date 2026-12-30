@@ -3313,6 +3313,13 @@ CREATE UNIQUE INDEX sso_connections_org_provider_idx ON public.sso_connections U
 
 
 --
+-- Name: sso_connections_provider_conn_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sso_connections_provider_conn_id_idx ON public.sso_connections USING btree (provider, provider_connection_id);
+
+
+--
 -- Name: sso_state_nonces_org_nonce_idx; Type: INDEX; Schema: public; Owner: -
 --
 

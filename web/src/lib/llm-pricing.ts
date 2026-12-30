@@ -2,9 +2,9 @@
  * Zero-dependency LLM cost-estimation helpers over the generated runtime
  * price catalog.
  *
- * `internal/ai/pricing.go` is the source of truth. `make generate` renders
- * `llm-pricing.generated.ts`, so browser previews and server usage records
- * cannot silently drift.
+ * `rust/crates/janusly-core/src/ai.rs` (`MODEL_PRICES`) is the source of truth;
+ * `llm-pricing.test.ts` asserts `llm-pricing.generated.ts` stays in sync so
+ * browser previews and server usage records cannot silently drift.
  *
  * Prices are USD per 1,000,000 tokens. Unknown models return `null` so
  * callers degrade to "(?)" rather than a misleading $0.
