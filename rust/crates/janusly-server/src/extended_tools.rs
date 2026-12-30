@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -27,6 +29,7 @@ use crate::AppState;
 use crate::ai_runtime::{
     MemoryCommitInput, MemoryRecallInput, memory_commit, memory_enabled, memory_recall,
 };
+use crate::exec_scope::ExecScope;
 use crate::objectstore;
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::routes::credentials::resolve_credential_secret_ref;
@@ -106,6 +109,7 @@ pub async fn execute_extended_tool(
     tool_name: &str,
     input: &Map<String, Value>,
     dry_run: bool,
+    scope: &ExecScope,
 ) -> Value {
     if dry_run && is_write_side_tool(tool_name) {
         return json!({
@@ -117,7 +121,9 @@ pub async fn execute_extended_tool(
     }
 
     match tool_name {
-        "email.send" => execute_email_send(state, pool, org_id, run_id, node_id, input).await,
+        "email.send" => {
+            execute_email_send(state, pool, org_id, run_id, node_id, input, scope).await
+        }
         "pdf.generate" => execute_pdf_generate(org_id, run_id, node_id, input).await,
         "sheet.append" => execute_sheet_append(pool, org_id, input).await,
         "github.list_pull_requests"
@@ -126,7 +132,10 @@ pub async fn execute_extended_tool(
         | "github.list_commits"
         | "github.create_comment"
         | "github.add_labels" => {
-            execute_github_extended(state, pool, org_id, run_id, node_id, tool_name, input).await
+            execute_github_extended(
+                state, pool, org_id, run_id, node_id, tool_name, input, scope,
+            )
+            .await
         }
         "pagerduty.policy.evaluate" => match evaluate_pagerduty_policy(input) {
             Ok(val) => json!({ "ok": true, "result": val }),
@@ -139,11 +148,14 @@ pub async fn execute_extended_tool(
         "pagerduty.incident.get"
         | "pagerduty.incident.acknowledge"
         | "pagerduty.incident.snooze" => {
-            execute_pagerduty_api(state, pool, org_id, run_id, node_id, tool_name, input).await
+            execute_pagerduty_api(
+                state, pool, org_id, run_id, node_id, tool_name, input, scope,
+            )
+            .await
         }
-        "db.schema.describe" => execute_db_schema_describe(state, pool, org_id, input).await,
-        "db.query.read" => execute_db_query(state, pool, org_id, input, false).await,
-        "db.query.write" => execute_db_query(state, pool, org_id, input, true).await,
+        "db.schema.describe" => execute_db_schema_describe(state, pool, org_id, input, scope).await,
+        "db.query.read" => execute_db_query(state, pool, org_id, input, false, scope).await,
+        "db.query.write" => execute_db_query(state, pool, org_id, input, true, scope).await,
         "vector.search" => execute_vector_search(pool, org_id, run_id, input).await,
         "vector.upsert" => execute_vector_upsert(pool, org_id, run_id, input).await,
         _ => json!({ "ok": false, "error": format!("Unsupported tool: {tool_name}") }),
@@ -173,6 +185,7 @@ async fn resolve_named_credential(
     org_id: &str,
     name: &str,
     kinds: &[&str],
+    scope: &ExecScope,
 ) -> Result<String, String> {
     let master_keys = state.and_then(|s| s.master_keys.as_ref());
     for kind in kinds {
@@ -182,9 +195,11 @@ async fn resolve_named_credential(
             if row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
                 return Err(format!("Credential '{name}' has expired"));
             }
-            return resolve_credential_secret_ref(pool, master_keys, org_id, &row.secret_ref)
+            let secret = resolve_credential_secret_ref(pool, master_keys, org_id, &row.secret_ref)
                 .await
-                .ok_or_else(|| format!("Credential secret unavailable for '{name}'"));
+                .ok_or_else(|| format!("Credential secret unavailable for '{name}'"))?;
+            scope.register_secret(&secret);
+            return Ok(secret);
         }
     }
     Err(format!("Credential '{name}' not found"))
@@ -258,6 +273,7 @@ async fn execute_email_send(
     run_id: &str,
     node_id: &str,
     input: &Map<String, Value>,
+    scope: &ExecScope,
 ) -> Value {
     let to = input.get("to").and_then(Value::as_str).unwrap_or("").trim();
     let subject = input
@@ -345,9 +361,11 @@ async fn execute_email_send(
         }
         "resend" => {
             let token = if !cred_name.is_empty() {
-                resolve_named_credential(state, pool, org_id, cred_name, &["resend_api_key"]).await
+                resolve_named_credential(state, pool, org_id, cred_name, &["resend_api_key"], scope)
+                    .await
             } else {
                 std::env::var("RESEND_API_KEY")
+                    .inspect(|v| scope.register_secret(v))
                     .map_err(|_| "RESEND_API_KEY not configured".to_owned())
             };
             let Ok(token) = token else {
@@ -385,10 +403,18 @@ async fn execute_email_send(
                 });
             }
             let token = if !cred_name.is_empty() {
-                resolve_named_credential(state, pool, org_id, cred_name, &["sendgrid_api_key"])
-                    .await
+                resolve_named_credential(
+                    state,
+                    pool,
+                    org_id,
+                    cred_name,
+                    &["sendgrid_api_key"],
+                    scope,
+                )
+                .await
             } else {
                 std::env::var("SENDGRID_API_KEY")
+                    .inspect(|v| scope.register_secret(v))
                     .map_err(|_| "SENDGRID_API_KEY not configured".to_owned())
             };
             let Ok(token) = token else {
@@ -438,10 +464,12 @@ async fn execute_email_send(
                     org_id,
                     cred_name,
                     &["cloudflare_email_token"],
+                    scope,
                 )
                 .await
             } else {
                 std::env::var("JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN")
+                    .inspect(|v| scope.register_secret(v))
                     .map_err(|_| "JANUSLY_CLOUDFLARE_EMAIL_API_TOKEN not configured".to_owned())
             };
             let Ok(token) = token else {
@@ -482,6 +510,7 @@ async fn execute_email_send(
     };
 
     let started = Instant::now();
+    let dispatched = Arc::new(AtomicBool::new(false));
     let body_bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let res = fetch_http_target(
         &url,
@@ -495,7 +524,7 @@ async fn execute_email_send(
             disable_redirects: true,
             discard_body: false,
             extra_sensitive_headers: vec!["authorization".to_owned()],
-            dispatched: None,
+            dispatched: Some(dispatched.clone()),
         },
     )
     .await;
@@ -540,7 +569,7 @@ async fn execute_email_send(
             .await;
             json!({
                 "ok": false,
-                "dispatched": false,
+                "dispatched": true,
                 "provider": provider_label,
                 "statusCode": r.status_code,
                 "error": format!("Email provider returned HTTP {}", r.status_code),
@@ -561,7 +590,7 @@ async fn execute_email_send(
             .await;
             json!({
                 "ok": false,
-                "dispatched": false,
+                "dispatched": dispatched.load(Ordering::Acquire),
                 "provider": provider_label,
                 "error": err.to_string(),
                 "latencyMs": latency_ms,
@@ -790,6 +819,7 @@ async fn execute_sheet_append(pool: &PgPool, org_id: &str, input: &Map<String, V
 
 /* --------------------------- Extended GitHub Tools ------------------------ */
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_github_extended(
     state: Option<&AppState>,
     pool: &PgPool,
@@ -798,6 +828,7 @@ async fn execute_github_extended(
     node_id: &str,
     tool_name: &str,
     input: &Map<String, Value>,
+    scope: &ExecScope,
 ) -> Value {
     let cred_name = input
         .get("credential")
@@ -827,7 +858,9 @@ async fn execute_github_extended(
         });
     }
     let token =
-        match resolve_named_credential(state, pool, org_id, cred_name, &["github_token"]).await {
+        match resolve_named_credential(state, pool, org_id, cred_name, &["github_token"], scope)
+            .await
+        {
             Ok(t) => t,
             Err(err) => return json!({ "ok": false, "error": err }),
         };
@@ -1009,6 +1042,7 @@ async fn execute_github_extended(
 
 /* ----------------------------- PagerDuty API ------------------------------ */
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_pagerduty_api(
     state: Option<&AppState>,
     pool: &PgPool,
@@ -1017,6 +1051,7 @@ async fn execute_pagerduty_api(
     node_id: &str,
     tool_name: &str,
     input: &Map<String, Value>,
+    scope: &ExecScope,
 ) -> Value {
     let cred_name = input
         .get("credential")
@@ -1045,13 +1080,19 @@ async fn execute_pagerduty_api(
             "error": format!("{tool_name}: incidentId must be a safe path segment")
         });
     }
-    let token =
-        match resolve_named_credential(state, pool, org_id, cred_name, &["pagerduty_api_token"])
-            .await
-        {
-            Ok(t) => t,
-            Err(err) => return json!({ "ok": false, "error": err }),
-        };
+    let token = match resolve_named_credential(
+        state,
+        pool,
+        org_id,
+        cred_name,
+        &["pagerduty_api_token"],
+        scope,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(err) => return json!({ "ok": false, "error": err }),
+    };
     let region = input
         .get("region")
         .and_then(Value::as_str)
@@ -1305,8 +1346,10 @@ async fn connect_customer_pg(
     pool: &PgPool,
     org_id: &str,
     cred_name: &str,
+    scope: &ExecScope,
 ) -> Result<PgPool, String> {
-    let dsn = resolve_named_credential(state, pool, org_id, cred_name, &["postgres"]).await?;
+    let dsn =
+        resolve_named_credential(state, pool, org_id, cred_name, &["postgres"], scope).await?;
     validate_customer_pg_dsn(&dsn, allow_private_db_targets()).await?;
     PgPoolOptions::new()
         .max_connections(1)
@@ -1321,6 +1364,7 @@ async fn execute_db_schema_describe(
     pool: &PgPool,
     org_id: &str,
     input: &Map<String, Value>,
+    scope: &ExecScope,
 ) -> Value {
     let cred_name = input
         .get("credential")
@@ -1339,7 +1383,7 @@ async fn execute_db_schema_describe(
     if !is_safe_db_identifier(schema) {
         return json!({ "ok": false, "error": "schema must be a valid identifier" });
     }
-    let cust_pool = match connect_customer_pg(state, pool, org_id, cred_name).await {
+    let cust_pool = match connect_customer_pg(state, pool, org_id, cred_name, scope).await {
         Ok(p) => p,
         Err(err) => return json!({ "ok": false, "error": err }),
     };
@@ -1378,6 +1422,7 @@ async fn execute_db_query(
     org_id: &str,
     input: &Map<String, Value>,
     write_allowed: bool,
+    scope: &ExecScope,
 ) -> Value {
     let cred_name = input
         .get("credential")
@@ -1407,7 +1452,7 @@ async fn execute_db_query(
         .unwrap_or(30_000)
         .clamp(100, 120_000);
 
-    let cust_pool = match connect_customer_pg(state, pool, org_id, cred_name).await {
+    let cust_pool = match connect_customer_pg(state, pool, org_id, cred_name, scope).await {
         Ok(p) => p,
         Err(err) => return json!({ "ok": false, "error": err }),
     };

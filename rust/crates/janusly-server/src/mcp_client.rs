@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
+use crate::exec_scope::ExecScope;
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 
 const MAX_DISCOVERY_TOOLS: usize = 200;
@@ -101,7 +102,10 @@ pub async fn check_write_gate(pool: &PgPool, org_id: &str, gate: WriteGate) -> W
     gate.check(&lookup_env, &|_| consented)
 }
 
-fn resolve_connection_env_refs(conn: &McpConnectionRow) -> Result<HashMap<String, String>, String> {
+fn resolve_connection_env_refs(
+    conn: &McpConnectionRow,
+    scope: &ExecScope,
+) -> Result<HashMap<String, String>, String> {
     let raw = conn
         .env_refs
         .as_ref()
@@ -112,6 +116,7 @@ fn resolve_connection_env_refs(conn: &McpConnectionRow) -> Result<HashMap<String
     let mut resolved = HashMap::with_capacity(refs.len());
     for (key, env_ref) in refs {
         let value = lookup_env_ref(&env_ref.name).map_err(|err| format!("{err} for {key}"))?;
+        scope.register_secret(&value);
         resolved.insert(key, value);
     }
     Ok(resolved)
@@ -146,7 +151,8 @@ pub async fn run_discovery(pool: &PgPool, org_id: &str, alias: &str) -> Discover
         };
     };
 
-    let resolved_env = match resolve_connection_env_refs(&connection) {
+    let scope = ExecScope::default();
+    let resolved_env = match resolve_connection_env_refs(&connection, &scope) {
         Ok(env) => env,
         Err(reason) => {
             set_connection_status(pool, &connection, "failed", &reason).await;
@@ -168,7 +174,7 @@ pub async fn run_discovery(pool: &PgPool, org_id: &str, alias: &str) -> Discover
     {
         Ok(Ok(tools)) => tools,
         Ok(Err(err)) => {
-            let reason = truncate_error(&err);
+            let reason = truncate_error(&scope.redact_text(&err));
             set_connection_status(pool, &connection, "failed", &reason).await;
             return DiscoveryResult {
                 ok: false,
@@ -713,7 +719,7 @@ pub async fn execute_mcp_tool(
     org_id: &str,
     call: McpToolCall,
     dry_run: bool,
-    write_started: &AtomicBool,
+    scope: &ExecScope,
 ) -> McpToolEnvelope {
     let started = std::time::Instant::now();
     let fail = |transport: &str, write_side: bool, code: &str, err: String| McpToolEnvelope {
@@ -807,7 +813,7 @@ pub async fn execute_mcp_tool(
         }
     }
 
-    let resolved_env = match resolve_connection_env_refs(&conn) {
+    let resolved_env = match resolve_connection_env_refs(&conn, scope) {
         Ok(env) => env,
         Err(err) => return fail(&conn.transport, desc.write_side, "", truncate_error(&err)),
     };
@@ -819,7 +825,7 @@ pub async fn execute_mcp_tool(
     };
 
     if desc.write_side {
-        write_started.store(true, Ordering::Release);
+        scope.write_started.store(true, Ordering::Release);
     }
     let call_res = match conn.transport.as_str() {
         "http" | "streamable_http" | "sse" => {
@@ -850,7 +856,7 @@ pub async fn execute_mcp_tool(
         Ok(output) => McpToolEnvelope {
             ok: true,
             error: String::new(),
-            output,
+            output: scope.redact(&output),
             latency_ms: started.elapsed().as_millis() as i64,
             connection_alias: conn.alias,
             tool_name: desc.name,
@@ -863,7 +869,7 @@ pub async fn execute_mcp_tool(
             &conn.transport,
             desc.write_side,
             &sandbox_code,
-            truncate_error(&err),
+            truncate_error(&scope.redact_text(&err)),
         ),
     }
 }

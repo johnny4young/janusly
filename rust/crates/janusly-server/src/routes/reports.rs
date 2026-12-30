@@ -32,6 +32,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
+use crate::exec_scope::ExecScope;
 use crate::integration_tools::execute_integration_tool;
 use crate::ratelimit::RateLimitOptions;
 use crate::response::{OpResult, write_unversioned, write_versioned};
@@ -1453,6 +1454,7 @@ pub async fn deliver_run_explain(
         }
     };
 
+    let scope = ExecScope::default();
     let outcome = execute_integration_tool(
         &state,
         pool,
@@ -1462,8 +1464,10 @@ pub async fn deliver_run_explain(
         tool_name,
         &tool_input,
         false,
+        &scope,
     )
     .await;
+    let outcome = scope.redact_map(outcome);
     match outcome.get("code").and_then(Value::as_str) {
         Some("TOOL_APPROVAL_REQUIRED") => {
             let msg = outcome

@@ -53,6 +53,7 @@ use crate::ai_executors::{
     literal_multi_agent_http_requests,
 };
 use crate::alerts::{dispatch_alert, maybe_trip_circuit_breaker};
+use crate::exec_scope::{ExecScope, MIN_REDACTED_LENGTH};
 use crate::extended_tools::{
     execute_extended_tool, http_method_write_side, is_extended_tool, is_write_side_tool,
     load_org_config_string, tool_call_write_side,
@@ -80,8 +81,6 @@ const HTTP_JSON_PROJECTION_MAX: usize = 64 * 1024;
 const DEFAULT_NODE_DEADLINE: Duration = Duration::from_secs(120);
 const NODE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const SUBWORKFLOW_DEPTH_WALKER_MAX: usize = 100;
-/// Shorter secrets cannot be redacted without mangling the text around them.
-const MIN_REDACTED_LENGTH: usize = 4;
 const WORKER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
@@ -713,7 +712,7 @@ impl DagEngine {
             )
             .await;
         let mut redacted_values = redacted_values;
-        redacted_values.append(&mut lock_unpoisoned(&scope.secrets));
+        redacted_values.extend(scope.secrets());
 
         // Scrub resolved secret/env values from every output or error before persistence.
         match result {
@@ -1134,7 +1133,7 @@ impl DagEngine {
                     "credential secret missing or too short for {cred_name}"
                 )));
             }
-            lock_unpoisoned(&scope.secrets).push(secret.to_owned());
+            scope.register_secret(secret);
             let kind = auth_obj
                 .get("type")
                 .and_then(Value::as_str)
@@ -1336,7 +1335,7 @@ impl DagEngine {
                 workflow_id: workflow_id.to_owned(),
             },
             dry_run,
-            &scope.write_started,
+            scope,
         )
         .await;
 
@@ -1745,7 +1744,28 @@ impl DagEngine {
         Ok(None)
     }
 
+    /// Runs one tool and scrubs the secrets it resolved, so loops, agents and
+    /// events only ever see a clean result.
     async fn execute_raw_tool(
+        &self,
+        claim: &ClaimedNodeRow,
+        tool_name: &str,
+        input: &Map<String, Value>,
+        result_policy: &str,
+        dry_run: bool,
+        scope: &ExecScope,
+    ) -> Result<Value, ExecError> {
+        self.dispatch_tool(claim, tool_name, input, result_policy, dry_run, scope)
+            .await
+            .map(|out| scope.redact(&out))
+            .map_err(|mut err| {
+                err.message = scope.redact_text(&err.message);
+                err.details = err.details.map(|d| scope.redact(&d));
+                err
+            })
+    }
+
+    async fn dispatch_tool(
         &self,
         claim: &ClaimedNodeRow,
         tool_name: &str,
@@ -1844,6 +1864,7 @@ impl DagEngine {
                 tool_name,
                 input,
                 true,
+                scope,
             )
             .await;
             let ok = envelope.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -1886,6 +1907,7 @@ impl DagEngine {
                 tool_name,
                 input,
                 dry_run,
+                scope,
             )
             .await;
             let ok = envelope.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -4616,21 +4638,6 @@ enum ExecRace {
     ClaimLost,
 }
 
-/// What one execution leaves behind even when its future is dropped.
-#[derive(Default)]
-struct ExecScope {
-    /// An external write may have happened, so the node must not be retried.
-    write_started: AtomicBool,
-    /// Secrets resolved while executing, on top of the rendered ones.
-    secrets: Mutex<Vec<String>>,
-}
-
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Only an unsent write or a provider 4xx proves there was no effect. A 4xx
 /// that answers the page a redirect led to proves nothing.
 fn write_not_applied(err: &ExecError) -> bool {
@@ -4638,9 +4645,6 @@ fn write_not_applied(err: &ExecError) -> bool {
         return true;
     }
     let detail = |key: &str| err.details.as_ref().and_then(|d| d.get(key));
-    if detail("dispatched") == Some(&Value::Bool(false)) {
-        return true;
-    }
     if detail("effectOutcome").and_then(Value::as_str) == Some("unknown") {
         return false;
     }
@@ -4648,6 +4652,10 @@ fn write_not_applied(err: &ExecError) -> bool {
         0 => detail("statusCode").and_then(Value::as_i64).unwrap_or(0),
         code => i64::from(code),
     };
+    // A status proves the request left, whatever the tool says.
+    if status == 0 && detail("dispatched") == Some(&Value::Bool(false)) {
+        return true;
+    }
     (400..500).contains(&status)
 }
 

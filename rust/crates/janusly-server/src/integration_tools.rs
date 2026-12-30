@@ -19,6 +19,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::exec_scope::ExecScope;
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::ratelimit::RateLimitOptions;
 use crate::routes::credentials::resolve_credential_secret_ref;
@@ -147,6 +148,7 @@ async fn resolve_family_rate_limit(
         .unwrap_or(fallback)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn gate_integration_credential(
     state: &AppState,
     pool: &PgPool,
@@ -155,6 +157,7 @@ async fn gate_integration_credential(
     credential_kind: &str,
     credential_name: &str,
     rate_limit_per_min: i32,
+    scope: &ExecScope,
 ) -> Result<String, String> {
     let cred = match db_ti::get_webhook_credential_by_name_and_kind(
         pool,
@@ -176,6 +179,7 @@ async fn gate_integration_credential(
     else {
         return Err(format!("credential secret missing for {credential_name}"));
     };
+    scope.register_secret(&secret);
     if let Some(limiter) = state.limiter.as_ref() {
         let bucket = format!("tool.{tool}.{credential_name}");
         if let Err(err) = limiter
@@ -302,6 +306,7 @@ pub async fn execute_integration_tool(
     name: &str,
     input: &Map<String, Value>,
     gated_by_engine: bool,
+    scope: &ExecScope,
 ) -> Map<String, Value> {
     if !gated_by_engine && let Some(refusal) = approval_refusal(pool, org_id, name).await {
         return refusal;
@@ -332,18 +337,20 @@ pub async fn execute_integration_tool(
 
     match name {
         "slack.post" => {
-            execute_slack_post(state, pool, org_id, run_id, node_id, input, start).await
+            execute_slack_post(state, pool, org_id, run_id, node_id, input, start, scope).await
         }
         "github.create_issue" => {
-            execute_github_create_issue(state, pool, org_id, run_id, node_id, input, start).await
+            execute_github_create_issue(state, pool, org_id, run_id, node_id, input, start, scope)
+                .await
         }
         "webhook.send" => {
-            execute_webhook_send(state, pool, org_id, run_id, node_id, input, start).await
+            execute_webhook_send(state, pool, org_id, run_id, node_id, input, start, scope).await
         }
         _ => envelope_pre_dispatch_error(&format!("Unknown integration tool: {name}"), latency()),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_slack_post(
     state: &AppState,
     pool: &PgPool,
@@ -352,6 +359,7 @@ async fn execute_slack_post(
     node_id: &str,
     input: &Map<String, Value>,
     start: Instant,
+    scope: &ExecScope,
 ) -> Map<String, Value> {
     let latency = || start.elapsed().as_millis() as i64;
     let credential = input
@@ -377,6 +385,7 @@ async fn execute_slack_post(
         "slack_webhook",
         credential,
         rate_limit,
+        scope,
     )
     .await
     {
@@ -476,7 +485,7 @@ async fn execute_slack_post(
             let msg = format!(
                 "slack responded {}: {}",
                 res.status_code,
-                truncate_body(&res.body)
+                truncate_body(&scope.redact_text(&res.body))
             );
             let ms = latency();
             record_tool_usage(
@@ -523,6 +532,7 @@ async fn execute_slack_post(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_github_create_issue(
     state: &AppState,
     pool: &PgPool,
@@ -531,6 +541,7 @@ async fn execute_github_create_issue(
     node_id: &str,
     input: &Map<String, Value>,
     start: Instant,
+    scope: &ExecScope,
 ) -> Map<String, Value> {
     let latency = || start.elapsed().as_millis() as i64;
     let credential = input
@@ -559,6 +570,7 @@ async fn execute_github_create_issue(
         "github_token",
         credential,
         rate_limit,
+        scope,
     )
     .await
     {
@@ -724,6 +736,7 @@ async fn execute_github_create_issue(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_webhook_send(
     state: &AppState,
     pool: &PgPool,
@@ -732,6 +745,7 @@ async fn execute_webhook_send(
     node_id: &str,
     input: &Map<String, Value>,
     start: Instant,
+    scope: &ExecScope,
 ) -> Map<String, Value> {
     let latency = || start.elapsed().as_millis() as i64;
     let credential = input
@@ -761,6 +775,7 @@ async fn execute_webhook_send(
         "webhook_secret",
         credential,
         rate_limit,
+        scope,
     )
     .await
     {
@@ -861,7 +876,7 @@ async fn execute_webhook_send(
                 let msg = format!(
                     "webhook responded {}: {}",
                     res.status_code,
-                    truncate_body(&res.body)
+                    truncate_body(&scope.redact_text(&res.body))
                 );
                 record_tool_usage(
                     pool,

@@ -4,6 +4,7 @@ pub mod alerts;
 pub mod auth;
 pub mod background_loops;
 pub mod dag_engine;
+pub mod exec_scope;
 pub mod extended_tools;
 pub mod integration_tools;
 pub mod internal_server;

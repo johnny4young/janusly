@@ -20,8 +20,12 @@ struct EnvSwitch(&'static str);
 
 impl EnvSwitch {
     fn on(name: &'static str) -> Self {
+        Self::set(name, "true")
+    }
+
+    fn set(name: &'static str, value: &str) -> Self {
         // SAFETY: the caller holds DB_QUEUE_LOCK, so no engine code reads the environment.
-        unsafe { std::env::set_var(name, "true") };
+        unsafe { std::env::set_var(name, value) };
         Self(name)
     }
 }
@@ -396,6 +400,150 @@ async fn a_loop_write_with_an_unknown_outcome_is_not_recorded_as_failed() {
                 .await
                 .unwrap();
         assert_eq!(status, expected);
+    }
+}
+
+/// Accepts requests and never answers them.
+async fn silent_stub() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            open.push(socket);
+        }
+    });
+    base
+}
+
+#[tokio::test]
+async fn an_email_the_provider_may_have_taken_is_not_recorded_as_failed() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("email-unknown");
+    let _env = [
+        EnvSwitch::on("JANUSLY_LOCAL_STACK"),
+        EnvSwitch::on("JANUSLY_LOCAL_INTEGRATION_SIMULATOR"),
+        EnvSwitch::set("JANUSLY_MAILER_PROVIDER", "simulator"),
+    ];
+    for (base, to, expected) in [
+        (http_stub(500, "{}").await.0, "a@example.com", "unknown"),
+        (silent_stub().await, "a@example.com", "unknown"),
+        (http_stub(422, "{}").await.0, "a@example.com", "failed"),
+        (http_stub(200, "{}").await.0, "nobody", "failed"),
+    ] {
+        let _url = EnvSwitch::set("JANUSLY_LOCAL_INTEGRATION_SIMULATOR_URL", &base);
+        let nodes = json!([{ "id": "each", "type": "loop", "config": {
+            "items": [1], "mode": "for_each", "tool": "email.send", "toleratedFailurePercentage": 100,
+            "input": { "to": to, "subject": "hi", "text": "x" }
+        }}]);
+        let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM run_loop_items WHERE run_id = $1")
+                .bind(&run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, expected, "{base} {to}");
+    }
+}
+
+#[tokio::test]
+async fn tool_and_mcp_credentials_never_reach_the_database() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("tool-redaction");
+    let secret = "s3cr3t-tool-value";
+    let ok = r#"{"jsonrpc":"2.0","id":2,"result":{"echo":"s3cr3t-tool-value"}}"#;
+    let refused = r#"{"jsonrpc":"2.0","id":2,"error":{"message":"bad token s3cr3t-tool-value"}}"#;
+    let (ok_url, _) = http_stub(200, ok).await;
+    let (refused_url, _) = http_stub(200, refused).await;
+    let (failing_url, _) = http_stub(500, ok).await;
+    let _env = [
+        EnvSwitch::on("JANUSLY_LOCAL_STACK"),
+        EnvSwitch::on("JANUSLY_LOCAL_INTEGRATION_SIMULATOR"),
+        EnvSwitch::set("JANUSLY_LOCAL_INTEGRATION_SIMULATOR_URL", &ok_url),
+        EnvSwitch::set("GUARD_MCP_AUTH", &format!("Bearer {secret}")),
+    ];
+    seed_credential(&pool, &org_id, "gh", "github_token", secret).await;
+    seed_credential(&pool, &org_id, "hook", "webhook_secret", secret).await;
+    for (alias, url) in [("good", &ok_url), ("bad", &refused_url)] {
+        let connection = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, url, status, env_refs) VALUES ($1, $2, $3, 'http', $4, 'active', $5)")
+            .bind(&connection)
+            .bind(&org_id)
+            .bind(alias)
+            .bind(url)
+            .bind(sqlx::types::Json(json!({ "AUTHORIZATION": { "kind": "env", "name": "GUARD_MCP_AUTH" } })))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) VALUES ($1, $2, 'read', false, true)")
+            .bind(Uuid::new_v4().to_string())
+            .bind(&connection)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mcp = |id: &str, alias: &str| json!({ "id": id, "type": "mcp_tool", "config": { "connectionAlias": alias, "toolName": "read" } });
+    let list = json!({ "credential": "gh", "owner": "o", "repo": "r" });
+    let send = json!({ "credential": "hook", "url": failing_url, "payload": { "n": 1 } });
+    let each = |id: &str, tool: &str, input: &serde_json::Value| {
+        json!({ "id": id, "type": "loop", "config": {
+            "items": [1], "mode": "for_each", "tool": tool, "toleratedFailurePercentage": 100, "input": input
+        }})
+    };
+    let agent = json!({ "id": "agent", "type": "agent", "config": {
+        "planner": "rules", "goal": "list", "tool": "github.list_issues", "input": list
+    }});
+    // One failing step ends its run, so each step that can fail gets a run of its own.
+    let mut runs = Vec::new();
+    for nodes in [
+        json!([
+            mcp("mcp", "good"),
+            each("list", "github.list_issues", &list),
+            agent
+        ]),
+        json!([each("each_send", "webhook.send", &send)]),
+        json!([mcp("mcp", "bad")]),
+        json!([{ "id": "send", "type": "tool", "config": { "tool": "webhook.send", "input": send } }]),
+    ] {
+        let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+        run_until_settled(&engine, 8).await;
+        runs.push(run_id);
+    }
+    let (_, state, error) = step(&pool, &runs[0], "mcp").await;
+    assert_eq!(
+        state["output"]["output"]["echo"],
+        json!("[redacted]"),
+        "{state} {error}"
+    );
+    assert_eq!(step(&pool, &runs[2], "mcp").await.0, "failed");
+    assert_eq!(step(&pool, &runs[3], "send").await.0, "failed");
+
+    for sql in [
+        "SELECT coalesce(string_agg(coalesce(state_json::text, '') || coalesce(error_json::text, ''), ''), '') FROM run_nodes WHERE run_id = ANY($1)",
+        "SELECT coalesce(string_agg(type || payload::text, ''), '') FROM run_events WHERE run_id = ANY($1)",
+        "SELECT coalesce(string_agg(result_json::text, ''), '') FROM run_loop_items WHERE run_id = ANY($1)",
+        "SELECT coalesce(string_agg(metadata::text, ''), '') FROM usage_events WHERE run_id = ANY($1)",
+        "SELECT coalesce(string_agg(to_jsonb(d)::text, ''), '') FROM dead_letters d WHERE run_id = ANY($1)",
+    ] {
+        let stored: String = sqlx::query_scalar(sql)
+            .bind(&runs)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!stored.is_empty(), "{sql}");
+        assert!(!stored.contains(secret), "{sql}\n{stored}");
     }
 }
 
