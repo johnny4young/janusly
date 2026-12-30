@@ -15,6 +15,7 @@ use janusly_core::ai::{CallContext, GenerateTextInput, parse_json_value, redact_
 use janusly_core::dag_exec::{
     AuthoredExpressions, ExecError, RouterPlan, redact_values, render_template_with_redactions,
 };
+use janusly_core::grammar::is_sensitive_key;
 use janusly_core::workflow::{Node, Workflow};
 use janusly_core::workflow_validate::{parse_input_schema_value, validate_input_value};
 use janusly_db::credentials::{NewAuditLog, insert_audit_log_row};
@@ -66,7 +67,7 @@ pub type AgentHttpRequests = HashMap<String, Map<String, Value>>;
 pub struct AgentAuthority {
     /// The key that refuses writes, or `None` when they are authorized.
     pub write_refused_by: Option<Value>,
-    /// One entry per agent: a single one for `agent`, crew order for `multi_agent`.
+    /// One entry for `agent`; a crew builds them as it binds each agent.
     pub http_requests: Vec<AgentHttpRequests>,
 }
 
@@ -123,30 +124,43 @@ pub fn literal_agent_http_requests(
     allowed
 }
 
-pub fn literal_multi_agent_http_requests(
-    raw: &Map<String, Value>,
+/// The requests of one crew agent after its bind. What earlier agents produced
+/// may fill the body and ordinary headers, never the method or the credentials.
+fn crew_http_requests(
+    authored: &Map<String, Value>,
     rendered: &Map<String, Value>,
-) -> Vec<AgentHttpRequests> {
-    let agents = |config: &Map<String, Value>| {
-        config
-            .get("agents")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
+    bound: &Map<String, Value>,
+    index: usize,
+) -> AgentHttpRequests {
+    fn agent(config: &Map<String, Value>, index: usize) -> Option<&Map<String, Value>> {
+        config.get("agents")?.get(index)?.as_object()
+    }
+    let (Some(authored), Some(rendered)) = (agent(authored, index), agent(rendered, index)) else {
+        return AgentHttpRequests::new();
     };
-    let raw_agents = agents(raw);
-    agents(rendered)
-        .iter()
-        .enumerate()
-        .map(|(index, rendered)| {
-            raw_agents
-                .get(index)
-                .and_then(Value::as_object)
-                .zip(rendered.as_object())
-                .map(|(raw, rendered)| literal_agent_http_requests(raw, rendered))
-                .unwrap_or_default()
-        })
-        .collect()
+    let guarded = |name: &str| is_sensitive_key(name) || name.eq_ignore_ascii_case("host");
+    let before = literal_agent_http_requests(authored, rendered);
+    let mut requests = literal_agent_http_requests(authored, bound);
+    requests.retain(|url, request| {
+        let Some(before) = before.get(url) else {
+            return false;
+        };
+        for key in ["method", "auth"] {
+            match before.get(key) {
+                Some(value) => request.insert(key.to_owned(), value.clone()),
+                None => request.remove(key),
+            };
+        }
+        if let Some(headers) = request.get_mut("headers").and_then(Value::as_object_mut) {
+            headers.retain(|name, _| !guarded(name));
+            if let Some(kept) = before.get("headers").and_then(Value::as_object) {
+                let kept = kept.iter().filter(|(name, _)| guarded(name));
+                headers.extend(kept.map(|(name, value)| (name.clone(), value.clone())));
+            }
+        }
+        true
+    });
+    requests
 }
 
 async fn audit_refused_agent_write(
@@ -1268,16 +1282,16 @@ pub async fn execute_multi_agent_node<'a>(
     pool: &PgPool,
     claim: &ClaimedNodeRow,
     wf: &Workflow,
+    authored: &Map<String, Value>,
     config: &Map<String, Value>,
-    deferred_calls: &HashSet<String>,
+    deferred_spans: &HashSet<String>,
     run_context: &Value,
     dry_run: bool,
     redacted_values: &[String],
     authority: &AgentAuthority,
     dispatch_tool: &ToolDispatchFn<'a>,
 ) -> Result<Value, ExecError> {
-    let no_requests = AgentHttpRequests::new();
-    let requests_of = |index: usize| authority.http_requests.get(index).unwrap_or(&no_requests);
+    let requests_of = |index, bound: &_| crew_http_requests(authored, config, bound, index);
     let agents_raw = config
         .get("agents")
         .and_then(Value::as_array)
@@ -1326,7 +1340,7 @@ pub async fn execute_multi_agent_node<'a>(
                 pool,
                 claim,
                 wf,
-                deferred_calls,
+                deferred_spans,
                 cfg,
                 idx,
                 &shared_ctx,
@@ -1357,7 +1371,7 @@ pub async fn execute_multi_agent_node<'a>(
                 dry_run,
                 redacted_values,
                 authority.write_refused_by.as_ref(),
-                requests_of(*idx),
+                &requests_of(*idx, cfg),
                 write_budget.clone(),
                 dispatch_tool,
             )
@@ -1423,7 +1437,7 @@ pub async fn execute_multi_agent_node<'a>(
                 pool,
                 claim,
                 wf,
-                deferred_calls,
+                deferred_spans,
                 cfg,
                 idx,
                 &shared_ctx,
@@ -1454,7 +1468,7 @@ pub async fn execute_multi_agent_node<'a>(
                 dry_run,
                 redacted_values,
                 authority.write_refused_by.as_ref(),
-                requests_of(idx),
+                &requests_of(idx, &cfg),
                 write_budget.clone(),
                 dispatch_tool,
             )
@@ -1565,7 +1579,7 @@ async fn bind_crew_agent(
     pool: &PgPool,
     claim: &ClaimedNodeRow,
     wf: &Workflow,
-    deferred_calls: &HashSet<String>,
+    deferred_spans: &HashSet<String>,
     agent: Map<String, Value>,
     index: usize,
     shared_ctx: &Map<String, Value>,
@@ -1584,7 +1598,7 @@ async fn bind_crew_agent(
     let scope = json!({ "context": shared_ctx, "previousAgents": previous_agents });
     let rendered = CatalogSession::new(CatalogDb::Pool(pool), &claim.org_id)
         .run(|answers| {
-            let opts = second_pass(deferred_calls, &[&"agents", &index], answers);
+            let opts = second_pass(deferred_spans, &[&"agents", &index], answers);
             render_template_with_redactions(&agent, &scope, &opts)
         })
         .await

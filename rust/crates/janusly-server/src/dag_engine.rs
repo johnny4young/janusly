@@ -54,7 +54,6 @@ use crate::AppState;
 use crate::ai_executors::{
     AgentAuthority, AgentWriteBudget, execute_agent_loop, execute_ai_node,
     execute_multi_agent_node, execute_router_llm_node, literal_agent_http_requests,
-    literal_multi_agent_http_requests,
 };
 use crate::alerts::{dispatch_alert, maybe_trip_circuit_breaker};
 use crate::catalog_calls::{CatalogDb, CatalogSession, edge_allows_run, project_declared_outputs};
@@ -763,6 +762,10 @@ impl DagEngine {
                     lookup_env: Some(&lookup_env),
                     catalog: Some(answers),
                     second_pass: None,
+                    authored_inputs: matches!(
+                        node.node_type.as_str(),
+                        "transform" | "loop" | "multi_agent"
+                    ),
                 };
                 render_template_with_redactions(&raw_config, &bindings, &opts)
             })
@@ -794,7 +797,7 @@ impl DagEngine {
                 dry_run,
                 replay_mode,
                 &redacted_values,
-                &render_out.deferred_calls,
+                &render_out.deferred_spans,
                 scope,
             )
             .await;
@@ -848,7 +851,7 @@ impl DagEngine {
         dry_run: bool,
         replay_mode: &str,
         redacted_values: &[String],
-        deferred_calls: &HashSet<String>,
+        deferred_spans: &HashSet<String>,
         scope: &ExecScope,
     ) -> Result<NodeOutcome, ExecError> {
         let policy = if matches!(
@@ -863,15 +866,10 @@ impl DagEngine {
             #[cfg(test)]
             "test_panic" => panic!("boom {}", config["value"]),
             "noop" => Ok(NodeOutcome::Succeeded(json!({}))),
-            "transform" => {
-                let mapping = config.get("mapping").unwrap_or(&Value::Null);
-                let bindings =
-                    json!({ "context": run_context, "inputs": Value::Object(config.clone()) });
-                let rendered =
-                    render_template_with_redactions(mapping, &bindings, &RenderOptions::default())
-                        .map_err(ExecError::plain)?;
-                Ok(NodeOutcome::Succeeded(rendered.rendered))
-            }
+            // The mapping is already rendered: a second render would read run data.
+            "transform" => Ok(NodeOutcome::Succeeded(
+                config.get("mapping").cloned().unwrap_or_default(),
+            )),
             "condition" => {
                 if expressions.text("/expression").is_none() {
                     return Err(ExecError::plain("condition expression must be a string"));
@@ -1064,7 +1062,7 @@ impl DagEngine {
             "multi_agent" => {
                 let authority = AgentAuthority {
                     write_refused_by: self.agent_write_refusal(claim, wf, node).await,
-                    http_requests: literal_multi_agent_http_requests(&node.config, config),
+                    http_requests: Vec::new(),
                 };
                 let policy = &policy;
                 let dispatch = |tool_name: String, tool_input: Map<String, Value>| {
@@ -1084,8 +1082,9 @@ impl DagEngine {
                     &self.pool,
                     claim,
                     wf,
+                    &node.config,
                     config,
-                    deferred_calls,
+                    deferred_spans,
                     run_context,
                     dry_run,
                     redacted_values,
@@ -1143,7 +1142,7 @@ impl DagEngine {
                         wf,
                         config,
                         expressions,
-                        deferred_calls,
+                        deferred_spans,
                         run_context,
                         &policy,
                         dry_run,
@@ -2119,7 +2118,7 @@ impl DagEngine {
         wf: &Workflow,
         config: &Map<String, Value>,
         expressions: &AuthoredExpressions,
-        deferred_calls: &HashSet<String>,
+        deferred_spans: &HashSet<String>,
         run_context: &Value,
         policy: &HashSet<String>,
         dry_run: bool,
@@ -2167,15 +2166,12 @@ impl DagEngine {
         let mut catalog = CatalogSession::new(CatalogDb::Pool(&self.pool), &claim.org_id);
         match mode {
             "map" => {
-                let template = config
-                    .get("mapping")
-                    .or_else(|| config.get("template"))
-                    .cloned()
-                    .unwrap_or_else(|| json!("{{item}}"));
-                let template_key = if config.contains_key("mapping") {
-                    "mapping"
-                } else {
-                    "template"
+                let Some((template_key, template)) = ["mapping", "template"]
+                    .into_iter()
+                    .find_map(|key| Some((key, config.get(key)?)))
+                else {
+                    let count = items.len();
+                    return Ok(json!({ "results": items, "items": items, "count": count }));
                 };
                 let mut results = Vec::with_capacity(items.len());
                 let mut unresolved = BTreeSet::new();
@@ -2188,8 +2184,8 @@ impl DagEngine {
                     });
                     let out = catalog
                         .run(|answers| {
-                            let opts = second_pass(deferred_calls, &[&template_key], answers);
-                            render_template_with_redactions(&template, &scope, &opts)
+                            let opts = second_pass(deferred_spans, &[&template_key], answers);
+                            render_template_with_redactions(template, &scope, &opts)
                         })
                         .await
                         .map_err(|e| ExecError::plain(e.to_string()))?
@@ -2354,7 +2350,7 @@ impl DagEngine {
                     });
                     let rendered = catalog
                         .run(|answers| {
-                            let opts = second_pass(deferred_calls, &[&"input"], answers);
+                            let opts = second_pass(deferred_spans, &[&"input"], answers);
                             render_template_with_redactions(&raw_input, &scope, &opts)
                         })
                         .await
@@ -5077,14 +5073,14 @@ fn run_context_from_rows(rows: &[RunNodeContextRow]) -> Map<String, Value> {
 
 /// Options for a value of the config that the first render already covered.
 pub(crate) fn second_pass<'a>(
-    deferred_calls: &'a HashSet<String>,
+    deferred_spans: &'a HashSet<String>,
     path: &[&dyn std::fmt::Debug],
     answers: &'a CatalogAnswers,
 ) -> RenderOptions<'a> {
     RenderOptions {
         catalog: Some(answers),
         second_pass: Some(SecondPass {
-            deferred_calls,
+            deferred_spans,
             path: path.iter().map(|part| format!("/{part:?}")).collect(),
         }),
         ..RenderOptions::default()

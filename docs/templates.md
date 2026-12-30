@@ -58,6 +58,10 @@ in `"{{context.a.output.tier}}" === "high"`; without quotes only a number, a
 boolean, `null` or an array has a value. A condition that fails, such as one that
 mixes `{{...}}` with `catalog(`, makes its candidate ineligible.
 
+A value from a run is never read as a template. When a loop, a crew agent or a
+transform receives text that contains `{{...}}`, that text is passed on as it is;
+only the references written in the workflow resolve.
+
 Edge conditions and outputs read the run input as `context.input`. It was always
 missing there in earlier versions, so a saved workflow can now evaluate
 differently: with input `{"v": "a"}`, `context.input.v === "a"` was false and is

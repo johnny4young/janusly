@@ -342,8 +342,8 @@ pub struct RenderOutput {
     pub rendered: Value,
     pub unresolved_paths: Vec<String>,
     pub redacted_values: Vec<String>,
-    /// Where each call that a later pass must run starts.
-    pub deferred_calls: HashSet<String>,
+    /// Where each `{{...}}` that a later pass must resolve starts.
+    pub deferred_spans: HashSet<String>,
 }
 
 pub fn template_spans(expression: &str) -> Vec<String> {
@@ -452,12 +452,16 @@ pub struct RenderOptions<'a> {
     pub lookup_env: Option<SecretLookup<'a>>,
     pub catalog: Option<&'a CatalogAnswers>,
     pub second_pass: Option<SecondPass<'a>>,
+    /// `inputs` is this config as authored, so what a reference to it returns is
+    /// rendered too, once. For nodes whose config a later pass reads again.
+    pub authored_inputs: bool,
 }
 
-/// A render over an already rendered value. Only the calls that the first pass
-/// deferred run there: any other call came from run data.
+/// A render over an already rendered value. Only what the first pass deferred
+/// resolves there: any other `{{...}}` came from run data and stays text, except
+/// that a call reads as unresolved.
 pub struct SecondPass<'a> {
-    pub deferred_calls: &'a HashSet<String>,
+    pub deferred_spans: &'a HashSet<String>,
     /// Where the value sits in the config that the first pass rendered.
     pub path: String,
 }
@@ -466,7 +470,8 @@ struct RenderState<'a> {
     opts: &'a RenderOptions<'a>,
     unresolved: BTreeSet<String>,
     redacted: Vec<String>,
-    deferred_calls: HashSet<String>,
+    deferred_spans: HashSet<String>,
+    in_authored_input: bool,
 }
 
 pub fn render_template_with_redactions(
@@ -478,31 +483,39 @@ pub fn render_template_with_redactions(
         opts,
         unresolved: BTreeSet::new(),
         redacted: Vec::new(),
-        deferred_calls: HashSet::new(),
+        deferred_spans: HashSet::new(),
+        in_authored_input: false,
     };
     let path = opts.second_pass.as_ref().map_or("", |pass| &pass.path);
-    let rendered = state.value(value, path, scope)?;
+    let rendered = state.value(value, path, 0, scope)?;
     Ok(RenderOutput {
         rendered,
         unresolved_paths: state.unresolved.into_iter().collect(),
         redacted_values: state.redacted,
-        deferred_calls: state.deferred_calls,
+        deferred_spans: state.deferred_spans,
     })
 }
 
 impl RenderState<'_> {
-    fn value(&mut self, value: &Value, path: &str, scope: &Value) -> Result<Value, String> {
+    /// `base` is where a string starts inside the rendered one at `path`.
+    fn value(
+        &mut self,
+        value: &Value,
+        path: &str,
+        base: usize,
+        scope: &Value,
+    ) -> Result<Value, String> {
         match value {
-            Value::String(text) => self.string(text, path, scope),
+            Value::String(text) => self.string(text, path, base, scope),
             Value::Array(items) => items
                 .iter()
                 .enumerate()
-                .map(|(index, item)| self.value(item, &format!("{path}/{index}"), scope))
+                .map(|(index, item)| self.value(item, &format!("{path}/{index}"), 0, scope))
                 .collect(),
             Value::Object(map) => {
                 let mut out = Map::with_capacity(map.len());
                 for (key, item) in map {
-                    let rendered = self.value(item, &format!("{path}/{key:?}"), scope)?;
+                    let rendered = self.value(item, &format!("{path}/{key:?}"), 0, scope)?;
                     out.insert(key.clone(), rendered);
                 }
                 Ok(Value::Object(out))
@@ -511,26 +524,31 @@ impl RenderState<'_> {
         }
     }
 
-    /// `None` keeps the span for a later pass. A call is located by where it
-    /// starts: `read_at` in this string, `write_at` in the rendered one.
+    /// `None` keeps the span as it is. It is located by where it starts:
+    /// `read_at` in this string, `write_at` in the rendered one. A value that
+    /// replaces it starts at `value_at`.
     fn span(
         &mut self,
         expr: &str,
         path: &str,
-        (read_at, write_at): (usize, usize),
+        (read_at, write_at, value_at): (usize, usize, usize),
         scope: &Value,
     ) -> Result<Option<Value>, String> {
         let opts = self.opts;
-        if is_template_call(expr) {
-            if let Some(pass) = &opts.second_pass
-                && !pass.deferred_calls.contains(&format!("{path}@{read_at}"))
-            {
-                self.track_unresolved(expr);
-                return Ok(Some(Value::Null));
+        let is_call = is_template_call(expr);
+        if let Some(pass) = &opts.second_pass
+            && !pass.deferred_spans.contains(&format!("{path}@{read_at}"))
+        {
+            if !is_call {
+                return Ok(None);
             }
+            self.track_unresolved(expr);
+            return Ok(Some(Value::Null));
+        }
+        if is_call {
             return match eval_template_call(expr, scope, opts.deferred_roots, opts.catalog)? {
                 TemplateCall::Deferred => {
-                    self.deferred_calls.insert(format!("{path}@{write_at}"));
+                    self.deferred_spans.insert(format!("{path}@{write_at}"));
                     Ok(None)
                 }
                 TemplateCall::Unresolved => {
@@ -541,6 +559,7 @@ impl RenderState<'_> {
             };
         }
         if is_deferred_path(expr, opts.deferred_roots) {
+            self.deferred_spans.insert(format!("{path}@{write_at}"));
             return Ok(None);
         }
         if let Some(name) = expr.strip_prefix("secret.") {
@@ -568,10 +587,26 @@ impl RenderState<'_> {
         if found.is_none() {
             self.track_unresolved(expr);
         }
+        if let Some(authored) = found
+            && opts.authored_inputs
+            && expr.starts_with("inputs.")
+            && !self.in_authored_input
+        {
+            self.in_authored_input = true;
+            let rendered = self.value(authored, path, value_at, scope);
+            self.in_authored_input = false;
+            return rendered.map(Some);
+        }
         Ok(Some(found.cloned().unwrap_or_default()))
     }
 
-    fn string(&mut self, text: &str, path: &str, scope: &Value) -> Result<Value, String> {
+    fn string(
+        &mut self,
+        text: &str,
+        path: &str,
+        base: usize,
+        scope: &Value,
+    ) -> Result<Value, String> {
         if !text.contains("{{") {
             return Ok(Value::String(text.to_owned()));
         }
@@ -584,18 +619,21 @@ impl RenderState<'_> {
             && !inner.contains("}}")
         {
             let at = text.find("{{").unwrap_or(0);
-            return Ok(match self.span(inner.trim(), path, (at, at), scope)? {
-                None => Value::String(text.to_owned()),
-                Some(Value::Null) => Value::String(String::new()),
-                Some(value) => value,
-            });
+            return Ok(
+                match self.span(inner.trim(), path, (at, base + at, base), scope)? {
+                    None => Value::String(text.to_owned()),
+                    Some(Value::Null) => Value::String(String::new()),
+                    Some(value) => value,
+                },
+            );
         }
         let mut result = String::with_capacity(text.len());
         let mut last = 0usize;
         for caps in TEMPLATE_SPAN_RE.captures_iter(text) {
             let Some(whole) = caps.get(0) else { continue };
             result.push_str(&text[last..whole.start()]);
-            let at = (whole.start(), result.len());
+            let write_at = base + result.len();
+            let at = (whole.start(), write_at, write_at);
             match self.span(caps[1].trim(), path, at, scope)? {
                 None => result.push_str(whole.as_str()),
                 Some(Value::Null) => {}

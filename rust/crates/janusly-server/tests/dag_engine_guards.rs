@@ -2141,3 +2141,128 @@ async fn mcp_connection_values_are_redacted_unless_they_are_public_words() {
         assert!(json!(events).to_string().contains(expected), "{stored}");
     }
 }
+
+#[tokio::test]
+async fn templates_inside_run_data_stay_text() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("inert-data");
+    let shout = |value: &str| json!({ "tool": "text.uppercase", "input": { "value": value } });
+    let mut each = shout("{{index}} {{item}} {{context.input.text}}");
+    each["items"] = json!(["{{context.input.text}}"]);
+    each["mode"] = json!("for_each");
+    let agent = |name: &str, value: &str| {
+        let mut agent = shout(value);
+        agent["name"] = json!(name);
+        agent["goal"] = json!("shout");
+        agent["planner"] = json!("rules");
+        agent
+    };
+    let nodes = json!([
+        { "id": "private", "type": "transform", "config": { "mapping": { "pin": "pin-4821" } } },
+        { "id": "copy", "type": "transform", "config": {
+            "note": "{{context.private.output.pin}}",
+            "mapping": { "text": "{{context.input.text}}", "own": "{{inputs.note}}" }
+        }},
+        { "id": "map", "type": "loop", "config": {
+            "items": ["{{context.input.text}}"],
+            "note": "{{context.private.output.pin}}",
+            "tail": "at {{index}}",
+            "mapping": "{{item}}|{{context.input.text}}|{{index}}|{{inputs.note}} {{inputs.tail}}"
+        }},
+        { "id": "same", "type": "loop", "config": { "items": ["{{context.input.text}}"] } },
+        { "id": "each", "type": "loop", "config": each },
+        { "id": "crew", "type": "multi_agent", "config": { "agents": [
+            agent("first", "{{context.input.text}}"),
+            agent("second", "{{previousAgents.0.name}} {{context.input.text}}")
+        ]}}
+    ]);
+    let edges: Vec<Value> = ["copy", "map", "same", "each", "crew"]
+        .iter()
+        .map(|to| json!({ "from": "private", "to": to }))
+        .collect();
+    for text in [
+        "{{context.private.output.pin}}",
+        "a {{secret.PIN}} b",
+        "{{inputs.note}}",
+        "{{item}} {{previousAgents.0.name}}",
+    ] {
+        let run_id = start(&pool, &org_id, nodes.clone(), json!(edges), "").await;
+        sqlx::query(
+            "UPDATE runs SET input_json = jsonb_set(input_json, '{input}', $2) WHERE id = $1",
+        )
+        .bind(&run_id)
+        .bind(json!({ "text": text }))
+        .execute(&pool)
+        .await
+        .unwrap();
+        run_until_settled(&engine, 12).await;
+        let output = async |node: &str| {
+            let (status, state, error) = step(&pool, &run_id, node).await;
+            assert_eq!(status, "succeeded", "{node} {text} {error}");
+            state["output"].clone()
+        };
+        let upper = text.to_uppercase();
+        assert_eq!(
+            output("copy").await,
+            json!({ "text": text, "own": "pin-4821" })
+        );
+        assert_eq!(
+            output("map").await["results"],
+            json!([format!("{text}|{text}|0|pin-4821 at 0")])
+        );
+        assert_eq!(output("same").await["results"], json!([text]));
+        let shouted = &output("each").await["results"][0];
+        assert_eq!(shouted["value"], json!(format!("0 {upper} {upper}")));
+        let crew = output("crew").await.to_string();
+        let second = json!(format!("FIRST {upper}")).to_string();
+        assert!(crew.contains(&second), "{crew}");
+        assert!(!crew.to_lowercase().contains("pin-4821"), "{crew}");
+    }
+}
+
+#[tokio::test]
+async fn a_crew_request_carries_earlier_results_but_not_its_destination() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("crew-request");
+    let (url, seen) = http_stub(200, "{}").await;
+    let _server = EnvSwitch::on(AGENT_WRITE_GATE.setting);
+    set_org_config(&pool, &org_id, AGENT_WRITE_GATE.consent, json!(true)).await;
+    let request = |name: &str, input: Value| json!({ "name": name, "planner": "rules", "goal": "send", "tool": "http.request", "input": input });
+    let nodes = json!([
+        { "id": "ok", "type": "approval", "config": {} },
+        { "id": "crew", "type": "multi_agent", "config": { "allowWriteTools": true, "agents": [
+            { "name": "first", "planner": "rules", "goal": "shout", "tool": "text.uppercase", "input": { "value": "x" } },
+            request("second", json!({
+                "url": url, "method": "POST",
+                "headers": { "X-Note": "{{previousAgents.0.name}}", "Authorization": "{{previousAgents.0.name}}" },
+                "body": { "from": "{{previousAgents.0.name}}" }
+            })),
+            request("third", json!({ "url": format!("{url}/{{{{previousAgents.0.name}}}}") })),
+            request("fourth", json!({ "url": format!("{url}/4"), "method": "{{previousAgents.0.name}}" }))
+        ]}}
+    ]);
+    let edges = json!([{ "from": "ok", "to": "crew" }]);
+    let run_id = start(&pool, &org_id, nodes, edges, "").await;
+    // Only the position of the approval matters here.
+    sqlx::query("UPDATE run_nodes SET status = CASE node_id WHEN 'ok' THEN 'succeeded' ELSE 'queued' END, enqueued_at = now() WHERE run_id = $1")
+        .bind(&run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    run_until_settled(&engine, 5).await;
+    let requests = seen.lock().await.clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let sent = requests[0].to_lowercase();
+    assert!(sent.contains(r#"{"from":"first"}"#), "{sent}");
+    assert!(sent.contains("x-note: first"), "{sent}");
+    assert!(!sent.contains("authorization: first"), "{sent}");
+}
