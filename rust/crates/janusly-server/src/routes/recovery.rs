@@ -1195,9 +1195,20 @@ fn recovery_metric(
     map
 }
 
+/// Percentage of finished runs that succeeded; a cancelled run counts as finished.
+pub(crate) fn success_rate(succeeded: i64, failed: i64, cancelled: i64) -> Option<f64> {
+    let terminal = succeeded + failed + cancelled;
+    (terminal > 0).then_some(succeeded as f64 / terminal as f64 * 100.0)
+}
+
 fn success_rate_projection(row: &RecoveryDashboardSignalsRow) -> Value {
     let terminal = row.succeeded + row.failed + row.cancelled;
-    if terminal == 0 {
+    let rate = success_rate(
+        row.succeeded.into(),
+        row.failed.into(),
+        row.cancelled.into(),
+    );
+    let Some(rate) = rate else {
         return Value::Object(recovery_metric(
             Value::Null,
             "—",
@@ -1206,8 +1217,7 @@ fn success_rate_projection(row: &RecoveryDashboardSignalsRow) -> Value {
             "success_rate.empty",
             None,
         ));
-    }
-    let rate = f64::from(row.succeeded) / f64::from(terminal) * 100.0;
+    };
     let severity = if rate >= 95.0 {
         "healthy"
     } else if rate >= 85.0 {

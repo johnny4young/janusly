@@ -91,10 +91,33 @@ the detailed instance/build/concurrency rows for platform telemetry, while the
 tenant-admin `/system/workers` route returns only `healthy`, `degraded`, or
 `unhealthy`; global replica topology never crosses the tenant boundary.
 
-The opt-in weekly operations digest is also multi-replica safe. One leased
-`org_digest_state` batch records each successful admin recipient before the
-provider call moves on. Partial failures release the lease with backoff and a
-later sweep resumes only the remaining recipients; a completed batch is not
-eligible again for 167 hours. Custom roles inheriting `admin` are recipients,
-and large recipient sets are continued in bounded batches instead of silently
-truncated.
+### Weekly digest
+
+An admin turns the opt-in weekly operations digest on with
+`digest.weeklyEnabled` through `POST /org/config`. One leased `org_digest_state`
+batch per organization keeps it safe across replicas. Each recipient is recorded
+as `unconfirmed` before the message leaves, so no message is sent twice:
+
+| What happens | Recipient | Organization |
+|---|---|---|
+| Accepted | recorded | goes on, at most 50 per pass |
+| Unknown: 5xx, no answer, or a timeout, also while connecting | stays `unconfirmed`, skipped this week | stops; next try after 2, 4, 8, then every 16 hours while unknowns follow each other |
+| Refused: 403 or any other 4xx | given back | goes on, but stops after three in a row; next hourly pass starts three recipients further on |
+| Held: no mailer, a connection that was refused, 408, 429, a limit, tool approval | given back | stops; next hourly pass |
+| Account refused: 401 or 402 | given back | stops; next try after 6 hours |
+| Turned off | the rest is not sent | stops; goes on if turned on again |
+| Crash, shutdown or end of the pass | one in flight stays `unconfirmed` | goes on after the 5-minute lease |
+| Everybody recorded | cleared | closes; due 167 hours after the last message |
+| Nobody to mail | none | stays open; next hourly pass |
+| Still open 167 hours after the last message | cleared, a warning logs how many were not reached | starts the next week |
+
+`last_error` says why a batch waits, or how many deliveries of a closed one are
+unknown, without addresses.
+
+The totals cover the last seven days up to the moment of sending, on the
+database clock. They count finished runs and compute the success rate like the
+recovery dashboard: cancelled runs count, replays and tests do not. Custom roles inheriting `admin` are recipients, and large
+recipient sets are continued in bounded batches instead of silently truncated.
+Digests may use half of `email.rateLimitPerMin`, at least one message, and count
+against the whole limit like any other mail, so workflows keep the rest. An
+organization that reaches a limit continues in a later pass.

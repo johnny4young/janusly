@@ -8,6 +8,7 @@ pub mod background_loops;
 pub mod billing;
 pub mod credentials;
 pub mod dag_worker;
+pub mod digest;
 pub mod dlq;
 pub mod engine_extras;
 pub mod evals;

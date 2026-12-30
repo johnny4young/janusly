@@ -37,7 +37,7 @@ use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::ratelimit::LimitError;
 use crate::routes::credentials::resolve_credential_secret_ref;
 
-const EMAIL_RATE_LIMIT: i32 = 100;
+pub(crate) const EMAIL_RATE_LIMIT: i32 = 100;
 const SHEET_MAX_BYTES: usize = 8 << 20;
 const SHEET_MAX_ROWS_PER_CALL: usize = 1000;
 

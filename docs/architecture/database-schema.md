@@ -60,9 +60,12 @@ lease tokens protect finalization from stale workers, while a partial unique
 index on `memory_entries (org_id, run_id, kind)` is the final `run_summary`
 deduplication boundary.
 
-`org_digest_state` is reserved for a weekly email digest that is not built:
-nothing reads or writes it, and `digest.weeklyEnabled` is not a setting. A
-stored value of that key is ignored.
+Weekly digest delivery uses `org_digest_state` as a resumable batch rather than
+as a pre-send timestamp. Its lease token is the multi-replica claim and
+`delivered_recipients` holds the addresses already taken, each recorded before
+its message leaves and marked `unconfirmed` until the provider accepts it. A
+message that was certainly not sent gives its address back, so a later pass
+retries only that one.
 
 `organizations.owner_user_id` is the durable organization authority. Database
 triggers protect the matching `org_members` row from role/user-id mutation or

@@ -31,6 +31,11 @@ deletes their files with no transaction open, and then removes the rows, so
 several instances never share a file and a crash only delays it. A pass stops
 after five minutes, or after eight failed deletes without a success in a batch.
 
+The weekly digests that are due have an hourly loop of their own. A pass stops
+after ten minutes and the next one starts with the organizations that have
+waited longest. See
+[platform services](platform-services.md#runtime-pools-and-background-supervision).
+
 ## Concurrency posture
 
 Each scheduled tick is identified by its logical due time. The first claim
