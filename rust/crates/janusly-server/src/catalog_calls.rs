@@ -113,9 +113,8 @@ pub(crate) async fn edge_allows_run(
                 let scope = Scope {
                     context: run_context.clone(),
                     inputs: json!({}),
-                    template_values: None,
                     catalog: Some(answers),
-                    catalog_refused: None,
+                    ..Scope::default()
                 };
                 evaluate_expression(&edge.condition, &scope)
             })

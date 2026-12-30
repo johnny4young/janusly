@@ -8,17 +8,15 @@ use http::Method;
 use janusly_core::ai::{redact_sensitive_keys, safe_persist_payload};
 use janusly_core::config::ReaperConfig;
 use janusly_core::dag_exec::{
-    ExecError, MAX_RECORDED_UNRESOLVED_PATHS, MIN_REDACTED_LENGTH, RenderOptions, RouterPlan,
-    SecondPass, WaitingSignal, deps_doomed, deps_satisfied, execute_approval_config,
-    execute_human_form_config, execute_pure_builtin_tool, execute_router_deterministic,
-    execute_wait_until_config, format_millis_z, is_open_node_status,
+    AuthoredExpressions, ExecError, MAX_RECORDED_UNRESOLVED_PATHS, MIN_REDACTED_LENGTH,
+    RenderOptions, RouterPlan, SecondPass, WaitingSignal, deps_doomed, deps_satisfied,
+    execute_approval_config, execute_human_form_config, execute_pure_builtin_tool,
+    execute_router_deterministic, execute_wait_until_config, format_millis_z, is_open_node_status,
     materialize_approval_waiting_metadata, node_failure_handled, parse_retry_policy, redact_values,
     render_template_with_redactions, resolve_join_sources, resolve_parallel_fork_branches,
     retry_delay_ms, should_retry, template_spans,
 };
-use janusly_core::grammar::{
-    CatalogAnswers, Scope, evaluate_expression, validate_stored_expression,
-};
+use janusly_core::grammar::{CatalogAnswers, Scope, validate_stored_expression};
 use janusly_core::hookwire::env_ref_allowed;
 use janusly_core::orgconfig::{
     TOOL_APPROVAL_POLICY_KEY, get_definition, parse_tool_approval_policy, resolve_one,
@@ -714,31 +712,16 @@ impl DagEngine {
             );
         }
 
-        let mut raw_config = node.config.clone();
-        let is_condition = node.node_type == "condition"
-            && raw_config
-                .get("expression")
-                .and_then(Value::as_str)
-                .is_some();
-        let condition_expr = if is_condition {
-            let expr = raw_config
-                .get("expression")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let check = validate_stored_expression(&expr);
+        let mut raw_config = Value::Object(node.config.clone());
+        let mut expressions = AuthoredExpressions::hold(&node.node_type, &mut raw_config);
+        if node.node_type == "condition"
+            && let Some(expr) = expressions.text("/expression")
+        {
+            let check = validate_stored_expression(expr);
             if check.syntax_error() {
                 return Err(ExecError::plain(check.message));
             }
-            let spans: Vec<Value> = template_spans(&expr)
-                .into_iter()
-                .map(Value::String)
-                .collect();
-            raw_config.insert("expression".to_owned(), Value::Array(spans));
-            Some(expr)
-        } else {
-            None
-        };
+        }
 
         let mut deferred_roots: Vec<&str> = Vec::new();
         if node.node_type == "loop" {
@@ -751,7 +734,7 @@ impl DagEngine {
 
         // Pre-resolve any {{secret.<name>}} references in config.
         let secret_map = self
-            .preload_template_secrets(&claim.org_id, &Value::Object(raw_config.clone()))
+            .preload_template_secrets(&claim.org_id, &raw_config)
             .await?;
         for secret in secret_map.values() {
             scope.register_secret(secret);
@@ -759,9 +742,8 @@ impl DagEngine {
 
         let bindings = json!({
             "context": Value::Object(run_context.clone()),
-            "inputs": Value::Object(raw_config.clone()),
+            "inputs": raw_config.clone(),
         });
-        let raw_config = Value::Object(raw_config);
         let lookup_env = |name: &str| {
             env_ref_allowed(name)
                 .then(|| std::env::var(name).ok())
@@ -785,18 +767,9 @@ impl DagEngine {
 
         report_unresolved_paths(&self.pool, claim, wf, &render_out.unresolved_paths).await?;
 
-        let mut rendered_config = render_out.rendered.as_object().cloned().unwrap_or_default();
-        let template_values = if let Some(expr) = condition_expr {
-            let tv = rendered_config
-                .get("expression")
-                .and_then(Value::as_array)
-                .cloned();
-            rendered_config.insert("expression".to_owned(), Value::String(expr));
-            tv
-        } else {
-            None
-        };
-
+        let mut rendered = render_out.rendered;
+        expressions.restore(&mut rendered);
+        let rendered_config = rendered.as_object().cloned().unwrap_or_default();
         let dry_run = replay_mode == "validation";
         let redacted_values = render_out.redacted_values;
         // Later renders resolve no secrets, so this covers loop items and agents.
@@ -812,7 +785,7 @@ impl DagEngine {
                 wf,
                 &rendered_config,
                 &run_ctx_val,
-                template_values,
+                &expressions,
                 dry_run,
                 replay_mode,
                 &redacted_values,
@@ -866,7 +839,7 @@ impl DagEngine {
         wf: &Workflow,
         config: &Map<String, Value>,
         run_context: &Value,
-        template_values: Option<Vec<Value>>,
+        expressions: &AuthoredExpressions,
         dry_run: bool,
         replay_mode: &str,
         redacted_values: &[String],
@@ -895,25 +868,19 @@ impl DagEngine {
                 Ok(NodeOutcome::Succeeded(rendered.rendered))
             }
             "condition" => {
-                let expr = config
-                    .get("expression")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| ExecError::plain("condition expression must be a string"))?;
-                // Run data rendered into the text is parsed as part of the expression.
-                let catalog_refused = expr
-                    .contains("{{")
-                    .then(|| TEMPLATED_CONDITION_CATALOG.to_owned());
+                if expressions.text("/expression").is_none() {
+                    return Err(ExecError::plain("condition expression must be a string"));
+                }
                 let mut catalog = CatalogSession::new(CatalogDb::Pool(&self.pool), &claim.org_id);
                 let matched = catalog
                     .run(|answers| {
                         let scope = Scope {
                             context: run_context.clone(),
                             inputs: Value::Object(config.clone()),
-                            template_values: template_values.as_deref(),
                             catalog: Some(answers),
-                            catalog_refused: catalog_refused.clone(),
+                            ..Scope::default()
                         };
-                        evaluate_expression(expr, &scope)
+                        expressions.evaluate("/expression", scope)
                     })
                     .await
                     .map_err(|e| ExecError::plain(e.to_string()))?
@@ -1018,13 +985,23 @@ impl DagEngine {
                         config,
                         run_context,
                         &stats,
+                        expressions,
                         dry_run,
                         redacted_values,
                     )
                     .await?
                 } else {
-                    route_candidates(&self.pool, claim, wf, node, config, run_context, &stats)
-                        .await?
+                    route_candidates(
+                        &self.pool,
+                        claim,
+                        wf,
+                        node,
+                        config,
+                        run_context,
+                        &stats,
+                        expressions,
+                    )
+                    .await?
                 };
                 Ok(NodeOutcome::Router(plan))
             }
@@ -1155,6 +1132,7 @@ impl DagEngine {
                         claim,
                         wf,
                         config,
+                        expressions,
                         deferred_calls,
                         run_context,
                         &policy,
@@ -2085,6 +2063,7 @@ impl DagEngine {
         claim: &ClaimedNodeRow,
         wf: &Workflow,
         config: &Map<String, Value>,
+        expressions: &AuthoredExpressions,
         deferred_calls: &HashSet<String>,
         run_context: &Value,
         policy: &HashSet<String>,
@@ -2169,10 +2148,9 @@ impl DagEngine {
                 Ok(json!({ "results": results, "items": results, "count": count }))
             }
             "filter" => {
-                let expr = config
-                    .get("expression")
-                    .or_else(|| config.get("condition"))
-                    .and_then(Value::as_str)
+                let pointer = ["/expression", "/condition"]
+                    .into_iter()
+                    .find(|pointer| expressions.text(pointer).is_some())
                     .ok_or_else(|| ExecError::plain("loop filter mode requires expression"))?;
                 let mut results = Vec::new();
                 for (index, item) in items.iter().enumerate() {
@@ -2185,11 +2163,10 @@ impl DagEngine {
                             let scope = Scope {
                                 context: ctx_val.clone(),
                                 inputs: json!({ "item": item, "index": index }),
-                                template_values: None,
                                 catalog: Some(answers),
-                                catalog_refused: None,
+                                ..Scope::default()
                             };
-                            evaluate_expression(expr, &scope)
+                            expressions.evaluate(pointer, scope)
                         })
                         .await
                         .map_err(|e| ExecError::plain(e.to_string()))?
@@ -5036,9 +5013,6 @@ fn run_context_from_rows(rows: &[RunNodeContextRow]) -> Map<String, Value> {
     ctx
 }
 
-const TEMPLATED_CONDITION_CATALOG: &str =
-    "catalog() cannot run in a condition that contains {{...}}; pass the path directly";
-
 /// Options for a value of the config that the first render already covered.
 pub(crate) fn second_pass<'a>(
     deferred_calls: &'a HashSet<String>,
@@ -5092,6 +5066,7 @@ pub(crate) async fn report_unresolved_paths(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn route_candidates(
     pool: &PgPool,
     claim: &ClaimedNodeRow,
@@ -5100,10 +5075,19 @@ pub(crate) async fn route_candidates(
     config: &Map<String, Value>,
     run_context: &Value,
     stats: &HashMap<String, f64>,
+    conditions: &AuthoredExpressions,
 ) -> Result<RouterPlan, ExecError> {
     CatalogSession::new(CatalogDb::Pool(pool), &claim.org_id)
         .run(|answers| {
-            execute_router_deterministic(wf, node, config, run_context, stats, Some(answers))
+            execute_router_deterministic(
+                wf,
+                node,
+                config,
+                run_context,
+                stats,
+                conditions,
+                Some(answers),
+            )
         })
         .await
         .map_err(|e| ExecError::plain(e.to_string()))?

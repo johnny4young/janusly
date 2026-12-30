@@ -412,6 +412,8 @@ pub struct Scope<'a> {
     pub context: Value,
     pub inputs: Value,
     pub template_values: Option<&'a [Value]>,
+    /// Also reads an unquoted `{{...}}` whose value is a literal.
+    pub bare_templates: bool,
     /// Without it every `catalog()` call reads as not found.
     pub catalog: Option<&'a CatalogAnswers>,
     pub catalog_refused: Option<String>,
@@ -423,6 +425,7 @@ impl Default for Scope<'_> {
             context: Value::Object(Map::new()),
             inputs: Value::Object(Map::new()),
             template_values: None,
+            bare_templates: false,
             catalog: None,
             catalog_refused: None,
         }
@@ -459,6 +462,33 @@ impl EvalCtx<'_> {
                 self.templates[idx].clone()
             })
             .into_owned()
+    }
+
+    /// The value of a token that is one unquoted `{{...}}`. Text that is not a
+    /// literal has no value: it is never read as a path or a call.
+    fn bare_template(&self, token: &str) -> Option<ExprValue> {
+        let values = self
+            .scope
+            .template_values
+            .filter(|_| self.scope.bare_templates)?;
+        let caps = TEMPLATE_PLACEHOLDER_PATTERN.captures(token)?;
+        if caps.get(0)?.as_str() != token {
+            return None;
+        }
+        let value = values.get(caps.get(1)?.as_str().parse::<usize>().ok()?)?;
+        if value.is_array() {
+            return Some(ExprValue::from_json(value));
+        }
+        let text = format_interpolated_json(value);
+        match text.trim() {
+            "true" => Some(ExprValue::Bool(true)),
+            "false" => Some(ExprValue::Bool(false)),
+            "null" => Some(ExprValue::Null),
+            number if NUMBER_LITERAL_PATTERN.is_match(number) => {
+                Some(ExprValue::Number(js_number(number)))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -738,6 +768,10 @@ fn read_value_depth(
 
     if NUMBER_LITERAL_PATTERN.is_match(trimmed) {
         return Ok(ExprValue::Number(js_number(trimmed)));
+    }
+
+    if let Some(value) = ctx.bare_template(trimmed) {
+        return Ok(value);
     }
 
     if ctx.literal_mode.matches(trimmed) {
@@ -1699,9 +1733,7 @@ mod tests {
                 "step": { "output": { "ok": true } }
             }),
             inputs: json!({}),
-            template_values: None,
-            catalog: None,
-            catalog_refused: None,
+            ..Scope::default()
         };
         assert!(
             evaluate_expression(

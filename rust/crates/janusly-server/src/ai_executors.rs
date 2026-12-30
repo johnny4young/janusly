@@ -13,7 +13,7 @@ use std::time::Duration;
 use chrono::Utc;
 use janusly_core::ai::{CallContext, GenerateTextInput, parse_json_value, redact_string};
 use janusly_core::dag_exec::{
-    ExecError, RouterPlan, redact_values, render_template_with_redactions,
+    AuthoredExpressions, ExecError, RouterPlan, redact_values, render_template_with_redactions,
 };
 use janusly_core::workflow::{Node, Workflow};
 use janusly_core::workflow_validate::{parse_input_schema_value, validate_input_value};
@@ -1643,10 +1643,21 @@ pub async fn execute_router_llm_node(
     config: &Map<String, Value>,
     run_context: &Value,
     stats: &HashMap<String, f64>,
+    conditions: &AuthoredExpressions,
     dry_run: bool,
     redacted_values: &[String],
 ) -> Result<RouterPlan, ExecError> {
-    let mut plan = route_candidates(pool, claim, wf, node, config, run_context, stats).await?;
+    let mut plan = route_candidates(
+        pool,
+        claim,
+        wf,
+        node,
+        config,
+        run_context,
+        stats,
+        conditions,
+    )
+    .await?;
     if dry_run || plan.candidate_node_ids.len() <= 1 {
         return Ok(plan);
     }

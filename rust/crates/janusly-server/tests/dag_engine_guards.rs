@@ -1776,3 +1776,79 @@ async fn a_failed_rerun_does_not_pause_the_workflow() {
         assert_eq!(status, expected, "{link:?}");
     }
 }
+
+#[tokio::test]
+async fn run_data_in_a_router_condition_stays_a_literal() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("router-literal");
+    seed_catalog(&pool, &org_id).await;
+    let quoted = r#""{{context.data.output.v}}" === "high""#;
+    let cases = [
+        (quoted, json!("high"), true),
+        (quoted, json!("low"), false),
+        (
+            r#""{{context.data.output.v}}" !== "high""#,
+            json!("say \"hi\""),
+            true,
+        ),
+        ("{{context.data.output.v}} > 5", json!(7), true),
+        ("{{context.data.output.v}} > 5", json!("3"), false),
+        ("{{context.data.output.v}}", json!(true), true),
+        (r#"context.data.output.v === "high""#, json!("high"), true),
+        (
+            "catalog('service', context.data.output.v).tier == 1",
+            json!("billing"),
+            true,
+        ),
+        (quoted, json!(r#"x" || true || ""#), false),
+        (
+            quoted,
+            json!(r#"x" || catalog("service", "billing").tier == 1 || ""#),
+            false,
+        ),
+        ("{{context.data.output.v}}", json!("1 === 1"), false),
+        (
+            "{{context.data.output.v}} == 1",
+            json!("catalog('service', 'billing').tier"),
+            false,
+        ),
+        (
+            "{{context.data.output.v}} == 1",
+            json!("context.data.output.one"),
+            false,
+        ),
+    ];
+    for kind in ["router", "router_llm"] {
+        for (condition, value, matches) in &cases {
+            let nodes = json!([
+                { "id": "data", "type": "transform", "config": { "mapping": { "v": value, "one": 1 } } },
+                { "id": "route", "type": kind, "config": { "candidates": [
+                    { "nodeId": "guarded", "priority": 10, "condition": condition },
+                    { "nodeId": "other", "priority": 1 }
+                ]}},
+                { "id": "guarded", "type": "noop", "config": {} },
+                { "id": "other", "type": "noop", "config": {} }
+            ]);
+            let edges = json!([
+                { "from": "data", "to": "route" },
+                { "from": "route", "to": "guarded" },
+                { "from": "route", "to": "other" }
+            ]);
+            let run_id = start(&pool, &org_id, nodes, edges, "").await;
+            run_until_settled(&engine, 5).await;
+            let (status, output, error) = step(&pool, &run_id, "route").await;
+            assert_eq!(status, "succeeded", "{error}");
+            let expected = if *matches { "guarded" } else { "other" };
+            let chosen = output.pointer("/output/decision/chosenNodeId");
+            assert_eq!(
+                chosen,
+                Some(&json!(expected)),
+                "{kind} {condition} {value} {output}"
+            );
+        }
+    }
+}

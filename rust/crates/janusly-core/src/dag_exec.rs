@@ -353,6 +353,83 @@ pub fn template_spans(expression: &str) -> Vec<String> {
         .collect()
 }
 
+const TEMPLATED_EXPRESSION_CATALOG: &str =
+    "catalog() cannot run in a condition that contains {{...}}; pass the path directly";
+
+/// The expressions in a node's config, evaluated as authored. A render sees
+/// only their `{{...}}` spans, so run data is never parsed as syntax.
+#[derive(Default)]
+pub struct AuthoredExpressions {
+    bare_templates: bool,
+    /// By JSON pointer: the authored text and the rendered spans.
+    entries: HashMap<String, (String, Vec<Value>)>,
+}
+
+impl AuthoredExpressions {
+    pub fn hold(node_type: &str, config: &mut Value) -> Self {
+        let pointers = match node_type {
+            "condition" => vec!["/expression".to_owned()],
+            "loop" if config["mode"] == "filter" => {
+                vec!["/expression".to_owned(), "/condition".to_owned()]
+            }
+            "router" | "router_llm" => (0..config["candidates"].as_array().map_or(0, Vec::len))
+                .map(candidate_condition_pointer)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut entries = HashMap::new();
+        for pointer in pointers {
+            if let Some(slot) = config.pointer_mut(&pointer)
+                && let Some(text) = slot.as_str().map(str::to_owned)
+            {
+                *slot = Value::from(template_spans(&text));
+                entries.insert(pointer, (text, Vec::new()));
+            }
+        }
+        Self {
+            bare_templates: node_type != "condition",
+            entries,
+        }
+    }
+
+    /// Takes the rendered spans and puts the authored text back.
+    pub fn restore(&mut self, config: &mut Value) {
+        for (pointer, (text, values)) in &mut self.entries {
+            if let Some(slot) = config.pointer_mut(pointer) {
+                let rendered = std::mem::replace(slot, Value::String(text.clone()));
+                if let Value::Array(rendered) = rendered {
+                    *values = rendered;
+                }
+            }
+        }
+    }
+
+    pub fn text(&self, pointer: &str) -> Option<&str> {
+        self.entries.get(pointer).map(|(text, _)| text.as_str())
+    }
+
+    pub fn evaluate<'a>(&'a self, pointer: &str, scope: Scope<'a>) -> Result<bool, String> {
+        let Some((text, values)) = self.entries.get(pointer) else {
+            return Err("expression is not in the workflow definition".to_owned());
+        };
+        evaluate_expression(
+            text,
+            &Scope {
+                template_values: Some(values),
+                bare_templates: self.bare_templates,
+                catalog_refused: text
+                    .contains("{{")
+                    .then(|| TEMPLATED_EXPRESSION_CATALOG.to_owned()),
+                ..scope
+            },
+        )
+    }
+}
+
+fn candidate_condition_pointer(index: usize) -> String {
+    format!("/candidates/{index}/condition")
+}
+
 pub fn mask_persistence_only_refs(template: &str) -> String {
     PERSISTENCE_ONLY_REF_RE
         .replace_all(template, "[redacted]")
@@ -877,6 +954,7 @@ pub fn execute_router_deterministic(
     rendered_config: &Map<String, Value>,
     run_context: &Value,
     stats: &HashMap<String, f64>,
+    conditions: &AuthoredExpressions,
     catalog: Option<&CatalogAnswers>,
 ) -> Result<RouterPlan, ExecError> {
     let successor_ids: HashSet<String> = wf
@@ -920,17 +998,22 @@ pub fn execute_router_deterministic(
     };
     let mut ranking_entries: Vec<(f64, Value)> = Vec::with_capacity(candidates.len());
     let inputs_val = Value::Object(rendered_config.clone());
-    for cand in &candidates {
+    for (index, cand) in candidates.iter().enumerate() {
         let mut eligible = true;
-        if let Some(expr) = cand.condition.as_deref().filter(|s| !s.trim().is_empty()) {
+        if cand
+            .condition
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
             let scope = Scope {
                 context: run_context.clone(),
                 inputs: inputs_val.clone(),
-                template_values: None,
                 catalog,
-                catalog_refused: None,
+                ..Scope::default()
             };
-            eligible = evaluate_expression(expr, &scope).unwrap_or(false);
+            eligible = conditions
+                .evaluate(&candidate_condition_pointer(index), scope)
+                .unwrap_or(false);
         }
         let cost = cand.avg_cost.unwrap_or(0.0);
         let latency = cand.avg_latency_ms.unwrap_or(0.0);
@@ -1715,5 +1798,26 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(win["inWindow"], json!(true));
+    }
+
+    #[test]
+    fn a_loop_filter_never_parses_run_data() {
+        let authored = r#""{{context.v}}" === "a""#;
+        let mut config = json!({ "mode": "filter", "items": [1], "expression": authored });
+        let mut expressions = AuthoredExpressions::hold("loop", &mut config);
+        let context = json!({ "v": "x\" || true || \"" });
+        let scope = json!({ "context": context });
+        let out = render_template_with_redactions(&config, &scope, &RenderOptions::default());
+        let mut rendered = out.unwrap().rendered;
+        expressions.restore(&mut rendered);
+        assert_eq!(rendered["expression"], authored);
+        let matched = expressions.evaluate(
+            "/expression",
+            Scope {
+                context,
+                ..Scope::default()
+            },
+        );
+        assert_eq!(matched, Ok(false));
     }
 }

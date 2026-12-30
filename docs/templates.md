@@ -52,6 +52,12 @@ is rejected; pass the path directly, as in
 `catalog("service", context.input.s).tier === "tier-1"`. While a condition runs,
 a `catalog()` call in an expression written with `{{...}}` fails the step.
 
+A router candidate's `condition` keeps run data as a literal too: a value that
+contains quotes, operators or a call is compared as text. Quote a text value, as
+in `"{{context.a.output.tier}}" === "high"`; without quotes only a number, a
+boolean, `null` or an array has a value. A condition that fails, such as one that
+mixes `{{...}}` with `catalog(`, makes its candidate ineligible.
+
 Edge conditions and outputs read the run input as `context.input`. It was always
 missing there in earlier versions, so a saved workflow can now evaluate
 differently: with input `{"v": "a"}`, `context.input.v === "a"` was false and is

@@ -298,9 +298,7 @@ pub fn evaluate_semantic_outcome(
     let scope = Scope {
         context: Value::Object(overlay),
         inputs: json!({}),
-        template_values: None,
-        catalog: None,
-        catalog_refused: None,
+        ..Scope::default()
     };
 
     let mut violations = Vec::new();

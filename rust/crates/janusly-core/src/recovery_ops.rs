@@ -327,9 +327,7 @@ fn evaluate_semantic_outcome(
     let scope = Scope {
         context: Value::Object(ctx_map),
         inputs: Value::Object(Map::new()),
-        template_values: None,
-        catalog: None,
-        catalog_refused: None,
+        ..Scope::default()
     };
 
     let mut violations = Vec::new();
