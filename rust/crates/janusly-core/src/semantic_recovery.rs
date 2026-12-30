@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::ai::{parse_json_value_bounded, safe_persist_payload};
+use crate::ai::{STATE_JSON_MAX_BYTES, parse_json_value_bounded, safe_persist_payload};
 use crate::grammar::{Scope, evaluate_expression, validate_stored_expression};
 use crate::orgconfig::scrub_secret_shapes;
 use crate::rbac::Mode;
@@ -16,7 +16,6 @@ use crate::workflow::RecoveryContract;
 pub const SEMANTIC_RECOVERY_CASE_SOURCE: &str = "semantic_violation";
 pub const RECOVERY_ARTIFACT_MAX_BYTES: usize = 64_000;
 pub const RECOVERY_REASON_MAX_RUNES: usize = 1_000;
-pub const STATE_JSON_MAX_BYTES: usize = 256 * 1024;
 
 pub const DIAGNOSIS_MAX_DETAILS: usize = 5;
 pub const DIAGNOSIS_MAX_DETAIL_RUNES: usize = 400;

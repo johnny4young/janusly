@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use janusly_core::ai::{
-    CallContext, GenerateTextInput, parse_json_value_bounded, safe_persist_payload,
+    CallContext, GenerateTextInput, STATE_JSON_MAX_BYTES, parse_json_value_bounded,
+    safe_persist_payload,
 };
 use janusly_core::config::is_production;
 use janusly_core::mcp_protocol::scrub_secret_shapes_value;
@@ -53,7 +54,6 @@ use crate::metrics::commit_with_events;
 use crate::ratelimit::RateLimitOptions;
 use crate::routes::workflow_health::evaluate_workflow_readiness;
 
-const STATE_JSON_MAX_BYTES: usize = 256 * 1024;
 const EVENT_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
 const DEAD_LETTER_ERROR_MAX_BYTES: usize = 16 * 1024;
 const SUBWORKFLOW_CANCEL_CASCADE_MAX_NODES: usize = 1000;
@@ -1726,11 +1726,10 @@ pub async fn resume_run_as(
 pub(crate) fn run_context_from_rows(rows: &[RunNodeRow]) -> Map<String, Value> {
     let mut ctx = Map::with_capacity(rows.len());
     for row in rows {
-        let mut state = serde_json::from_str::<Value>(row.state_json.0.get())
+        let state = serde_json::from_str::<Value>(row.state_json.0.get())
             .ok()
             .filter(|v| v.is_object())
             .unwrap_or_else(|| json!({}));
-        crate::mcp_client::restore_copies(&mut state);
         let output = state
             .get("output")
             .filter(|v| !v.is_null())

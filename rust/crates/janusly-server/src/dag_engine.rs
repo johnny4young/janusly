@@ -6,7 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures_util::StreamExt;
 use http::Method;
-use janusly_core::ai::{redact_sensitive_keys, safe_persist_payload};
+use janusly_core::ai::{STATE_JSON_MAX_BYTES, redact_sensitive_keys, safe_persist_payload};
 use janusly_core::config::ReaperConfig;
 use janusly_core::dag_exec::{
     AuthoredExpressions, ExecError, MAX_RECORDED_UNRESOLVED_PATHS, MIN_REDACTED_LENGTH,
@@ -64,9 +64,7 @@ use crate::extended_tools::{
     load_org_config_string, tool_call_write_side,
 };
 use crate::integration_tools::{enforce_family_limit, execute_integration_tool};
-use crate::mcp_client::{
-    McpToolCall, check_write_gate, execute_mcp_tool, restore_copies, state_without_copies,
-};
+use crate::mcp_client::{McpToolCall, check_write_gate, execute_mcp_tool};
 use crate::metrics::{self, commit_with_events};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
 use crate::recovery_item_hook::{NewIncident, auto_create_recovery_item};
@@ -87,10 +85,9 @@ const WAKE_CHANNEL: &str = "janusly_wake";
 const CANCEL_CHANNEL: &str = "janusly_run_cancel";
 const IDLE_POLL_BACKOFF_STEPS: u32 = 4;
 const IDLE_POLL_BACKOFF_MAX: Duration = Duration::from_secs(2);
-const STATE_JSON_MAX_BYTES: usize = 256 * 1024;
 const DEAD_LETTER_ERROR_MAX_BYTES: usize = 32 * 1024;
 const EVENT_PAYLOAD_MAX_BYTES: usize = 16 * 1024;
-const NODE_SUCCEEDED_OUTPUT_MAX_BYTES: usize = 8 * 1024;
+const NODE_SUCCEEDED_OUTPUT_MAX_BYTES: usize = 8_000;
 const HTTP_JSON_PROJECTION_MAX: usize = 64 * 1024;
 const PERSIST_ATTEMPTS: u32 = 6;
 const PERSIST_BASE_DELAY: Duration = Duration::from_millis(250);
@@ -3180,13 +3177,7 @@ impl DagEngine {
     ) -> Result<(), PersistError> {
         let output = if output.is_null() { json!({}) } else { output };
         let output_bytes = serde_json::to_vec(&output).unwrap_or_default();
-        let mut nodes = wf.nodes.iter();
-        let stored = if nodes.any(|n| n.id == claim.node_id && n.node_type == "mcp_tool") {
-            state_without_copies(&output, STATE_JSON_MAX_BYTES)
-        } else {
-            json!({ "output": &output })
-        };
-        let state_json = safe_persist_value(&stored, STATE_JSON_MAX_BYTES);
+        let state_json = safe_persist_value(&json!({ "output": &output }), STATE_JSON_MAX_BYTES);
 
         // Evaluate semantic outcome detectors before completion transaction.
         let violations = self
@@ -5152,12 +5143,11 @@ fn draft_test_stand_in(
 fn run_context_from_rows(rows: &[RunNodeContextRow]) -> Map<String, Value> {
     let mut ctx = Map::new();
     for row in rows {
-        let mut state: Value = row
+        let state: Value = row
             .state_json
             .as_ref()
             .and_then(|j| serde_json::from_str(j.0.get()).ok())
             .unwrap_or_else(|| json!({}));
-        restore_copies(&mut state);
         let output = state
             .as_object()
             .and_then(|o| o.get("output"))

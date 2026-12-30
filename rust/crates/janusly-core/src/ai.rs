@@ -703,6 +703,8 @@ fn repair_truncated(text: &str) -> Option<String> {
 
 pub const REDACTED_PLACEHOLDER: &str = "[redacted]";
 pub const DEFAULT_PERSIST_MAX_BYTES: usize = 256_000;
+/// The most a step stores in `run_nodes.state_json`.
+pub const STATE_JSON_MAX_BYTES: usize = 1_000_000;
 const PERSIST_PREVIEW_DIVISOR: usize = 2;
 
 pub fn redact_string(s: &str, redacted_values: &[String]) -> String {
@@ -799,28 +801,20 @@ pub fn bound_persist_payload(raw: Vec<u8>, max_bytes: usize) -> Vec<u8> {
     best
 }
 
-fn persist_bytes(value: &Value, redacted_values: &[String]) -> Option<Vec<u8>> {
-    let working = if redacted_values.is_empty() {
-        redact_sensitive_keys(value)
-    } else {
-        redact_sensitive_keys(&redact_values(value, redacted_values))
-    };
-    serde_json::to_vec(&working).ok().map(replace_json_nul)
-}
-
-/// The size that `safe_persist_payload` holds against its cap.
-pub fn persisted_len(value: &Value) -> usize {
-    persist_bytes(value, &[]).map_or(0, |raw| raw.len())
-}
-
 pub fn safe_persist_payload(
     value: &Value,
     redacted_values: &[String],
     max_bytes: Option<usize>,
 ) -> String {
-    let Some(raw) = persist_bytes(value, redacted_values) else {
+    let working = if redacted_values.is_empty() {
+        redact_sensitive_keys(value)
+    } else {
+        redact_sensitive_keys(&redact_values(value, redacted_values))
+    };
+    let Ok(raw) = serde_json::to_vec(&working) else {
         return "{}".to_owned();
     };
+    let raw = replace_json_nul(raw);
     let bounded = match max_bytes {
         Some(cap) if cap > 0 => bound_persist_payload(raw, cap),
         Some(_) => raw,

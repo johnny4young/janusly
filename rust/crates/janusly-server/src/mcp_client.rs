@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use chrono::Utc;
 use http::Method;
-use janusly_core::ai::persisted_len;
 use janusly_core::dag_exec::TextLimit;
 use janusly_core::evidence::scrub_guidance_secrets;
 use janusly_core::grammar::is_sensitive_key;
@@ -36,6 +35,13 @@ const ERROR_TEXT_MAX_RUNES: usize = 200;
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_HTTP_DISCOVERY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STDIO_LINE_BYTES: usize = 1024 * 1024;
+const RESULT_FIELDS: [&str; 5] = [
+    "_meta",
+    "content",
+    "inputRequests",
+    "resultType",
+    "structuredContent",
+];
 const DEFAULT_STDIO_LIFETIME_MS: u64 = 120_000;
 
 #[derive(Debug, Clone)]
@@ -1023,99 +1029,27 @@ fn tool_error_text(result: &Value) -> String {
         .to_owned()
 }
 
-/// The object a workflow reads: the first text, the structured content, and the
-/// whole result under `raw`. The other fields of the result, such as `content`,
-/// keep their place.
+/// The object a workflow reads: the first text, the structured content and, under
+/// `raw`, the result with the fields that the protocol defines.
 fn normalize_output(result: Value) -> Value {
-    let mut output = match &result {
-        Value::Object(_) => result.clone(),
-        _ => json!({}),
+    let mut raw = match result {
+        Value::Object(result) => result,
+        _ => Map::new(),
     };
-    output["isError"] = json!(false);
-    if let Some(text) = text_of_content(&result) {
+    raw.retain(|key, _| RESULT_FIELDS.contains(&key.as_str()));
+    if !raw.get("content").is_some_and(Value::is_array) {
+        raw.insert("content".to_owned(), json!([]));
+    }
+    let raw = Value::Object(raw);
+    let mut output = json!({ "isError": false });
+    if let Some(text) = text_of_content(&raw) {
         output["text"] = json!(text);
     }
-    if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
+    if let Some(structured) = raw.get("structuredContent") {
         output["structuredContent"] = structured.clone();
     }
-    output["raw"] = result;
+    output["raw"] = raw;
     output
-}
-
-/// Set on a stored state whose output lost what `raw` repeats.
-const COPIES_LEFT_OUT: &str = "copiesLeftOut";
-
-/// What to store for an MCP step. An output over `max_bytes` leaves out its
-/// copies, first the fields that `raw` holds too, then what `raw` repeats.
-pub(crate) fn state_without_copies(step: &Value, max_bytes: usize) -> Value {
-    let mut state = json!({ "output": step });
-    for drop_copies in [drop_result_copies, drop_raw_copies] {
-        if persisted_len(&state) <= max_bytes {
-            break;
-        }
-        let Some(output) = state.pointer_mut("/output/output") else {
-            break;
-        };
-        drop_copies(output);
-        state[COPIES_LEFT_OUT] = json!(true);
-    }
-    state
-}
-
-/// Gives a stored state back the copies that `state_without_copies` left out, so
-/// every expression reads the output that the server sent.
-pub(crate) fn restore_copies(state: &mut Value) {
-    let marked = state.as_object_mut();
-    if marked.and_then(|s| s.remove(COPIES_LEFT_OUT)).is_none() {
-        return;
-    }
-    let Some(output) = state.pointer_mut("/output/output") else {
-        return;
-    };
-    let text = output.get("text").cloned();
-    let structured = output.get("structuredContent").cloned();
-    let Some(raw) = output.get_mut("raw").and_then(Value::as_object_mut) else {
-        return;
-    };
-    if let Some(structured) = structured {
-        raw.entry("structuredContent").or_insert(structured);
-    }
-    if let (Some(first), Some(text)) = (first_text_part(raw), text) {
-        first.entry("text").or_insert(text);
-    }
-    let fields = raw.clone();
-    if let Some(output) = output.as_object_mut() {
-        for (key, value) in fields {
-            output.entry(key).or_insert(value);
-        }
-    }
-}
-
-fn drop_result_copies(output: &mut Value) {
-    if let Some(output) = output.as_object_mut() {
-        let own = ["isError", "text", "structuredContent", "raw"];
-        output.retain(|key, _| own.contains(&key.as_str()));
-    }
-}
-
-fn drop_raw_copies(output: &mut Value) {
-    let text = output.get("text").cloned();
-    let structured = output.get("structuredContent").is_some();
-    let Some(raw) = output.get_mut("raw").and_then(Value::as_object_mut) else {
-        return;
-    };
-    if structured {
-        raw.remove("structuredContent");
-    }
-    if let Some(first) = first_text_part(raw).filter(|part| part.get("text") == text.as_ref()) {
-        first.remove("text");
-    }
-}
-
-fn first_text_part(result: &mut Map<String, Value>) -> Option<&mut Map<String, Value>> {
-    let parts = result.get_mut("content")?.as_array_mut()?;
-    let first = parts.iter_mut().find(|part| part["type"] == "text")?;
-    first.as_object_mut()
 }
 
 async fn call_tool_http(
@@ -1289,32 +1223,34 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn a_stored_answer_gives_back_the_copies_it_left_out() {
-        let text = "a".repeat(100);
-        let part = json!({ "type": "text", "text": text });
-        let empty = json!({ "type": "text", "text": "" });
-        for result in [
-            json!({ "content": [part, { "type": "text", "text": "b" }], "structuredContent": { "n": 1 }, "_meta": { "v": 2 } }),
-            json!({ "content": [{ "type": "image" }, part], "structuredContent": null }),
-            json!({ "content": [empty, part], "text": "own", "isError": false }),
-            json!({ "raw": { "content": [part] }, "tools": [text] }),
-            json!([text]),
-            json!(text),
+    fn a_step_reads_the_first_text_the_structured_content_and_the_raw_result() {
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        let image = json!({ "type": "image", "data": "aGk=", "mimeType": "image/png" });
+        for (result, output) in [
+            (
+                json!({ "content": [text("done")] }),
+                json!({ "isError": false, "text": "done", "raw": { "content": [text("done")] } }),
+            ),
+            (
+                json!({ "content": [text("done")], "structuredContent": { "n": 1 }, "isError": false, "_meta": { "v": 2 } }),
+                json!({ "isError": false, "text": "done", "structuredContent": { "n": 1 },
+                    "raw": { "content": [text("done")], "structuredContent": { "n": 1 }, "_meta": { "v": 2 } } }),
+            ),
+            (
+                json!({ "content": [image, text("a"), text("b")] }),
+                json!({ "isError": false, "text": "a", "raw": { "content": [image, text("a"), text("b")] } }),
+            ),
+            (
+                json!({ "content": [text(""), text("b")], "structuredContent": null }),
+                json!({ "isError": false, "structuredContent": null,
+                    "raw": { "content": [text(""), text("b")], "structuredContent": null } }),
+            ),
+            (
+                json!({ "content": null, "extra": 1 }),
+                json!({ "isError": false, "raw": { "content": [] } }),
+            ),
         ] {
-            let step = json!({ "status": "completed", "output": normalize_output(result) });
-            let whole = json!({ "output": step });
-            for max in [1, persisted_len(&whole) - 1, persisted_len(&whole)] {
-                let mut state = state_without_copies(&step, max);
-                assert_eq!(state != whole, max < persisted_len(&whole), "{whole}");
-                restore_copies(&mut state);
-                assert_eq!(state, whole);
-            }
-        }
-        // A draft test can give the step any output.
-        for step in [json!("text"), json!({ "output": null }), Value::Null] {
-            let mut state = state_without_copies(&step, 1);
-            restore_copies(&mut state);
-            assert_eq!(state, json!({ "output": step }));
+            assert_eq!(normalize_output(result), output);
         }
     }
 

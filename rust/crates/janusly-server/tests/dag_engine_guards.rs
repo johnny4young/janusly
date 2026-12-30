@@ -582,7 +582,7 @@ async fn tool_and_mcp_credentials_never_reach_the_database() {
     let engine = engine_with_state(&pool);
     let org_id = org("tool-redaction");
     let secret = "s3cr3t-tool-value";
-    let ok = r#"{"jsonrpc":"2.0","id":2,"result":{"echo":"s3cr3t-tool-value"}}"#;
+    let ok = r#"{"jsonrpc":"2.0","id":2,"result":{"_meta":{"echo":"s3cr3t-tool-value"}}}"#;
     let refused = r#"{"jsonrpc":"2.0","id":2,"error":{"message":"bad token s3cr3t-tool-value"}}"#;
     let (ok_url, _) = http_stub(200, ok).await;
     let (refused_url, _) = http_stub(200, refused).await;
@@ -642,7 +642,7 @@ async fn tool_and_mcp_credentials_never_reach_the_database() {
     }
     let (_, state, error) = step(&pool, &runs[0], "mcp").await;
     assert_eq!(
-        state["output"]["output"]["raw"]["echo"],
+        state["output"]["output"]["raw"]["_meta"]["echo"],
         json!("[redacted]"),
         "{state} {error}"
     );
@@ -2571,7 +2571,6 @@ async fn an_mcp_call_needs_an_active_connection_and_valid_input() {
     assert_eq!(output["text"], json!("done"));
     assert_eq!(output["structuredContent"], json!({ "n": 1 }));
     assert_eq!(output["raw"]["content"][0]["text"], json!("done"));
-    assert_eq!(output["content"][0]["text"], json!("done"));
     assert_eq!(output["isError"], json!(false));
 
     // What this check does not know, the server decides.
@@ -2600,179 +2599,157 @@ async fn an_mcp_call_needs_an_active_connection_and_valid_input() {
     }
 }
 
-#[tokio::test]
-async fn a_large_mcp_answer_loses_its_copies_before_its_text() {
-    let _guard = DB_QUEUE_LOCK.lock().await;
-    let Some(pool) = test_pool().await else {
-        return;
-    };
-    allow_loopback_http();
-    let engine = engine(&pool);
-    let kb = 1024;
-    // (bytes of text, whether `content` and the text inside `raw` stay)
-    for (size, content, raw_text) in [
-        (100, true, true),
-        (100 * kb, false, true),
-        (200 * kb, false, false),
-    ] {
-        let org_id = org("mcp-large");
-        let text = "a".repeat(size);
-        let answer = json!({ "jsonrpc": "2.0", "id": 2, "result": {
-            "content": [{ "type": "text", "text": text }, { "type": "text", "text": "second" }],
-            "structuredContent": { "n": 1 }
-        }});
-        let (url, _) = http_stub(200, answer.to_string().leak()).await;
-        seed_mcp_write_tool(&pool, &org_id, &url).await;
-        sqlx::query("UPDATE mcp_tool_descriptors SET write_side = false WHERE connection_id = (SELECT id FROM mcp_connections WHERE org_id = $1)")
-            .bind(&org_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let nodes = json!([
-            { "id": "call", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "update" } },
-            { "id": "next", "type": "transform", "config": { "mapping": {
-                "text": "{{context.call.output.output.text}}",
-                "n": "{{context.call.output.output.structuredContent.n}}",
-                "second": "{{context.call.output.output.raw.content.1.text}}"
-            }}}
-        ]);
-        let edges = json!([{ "from": "call", "to": "next" }]);
-        let run_id = start(&pool, &org_id, nodes, edges, "").await;
-        run_until_settled(&engine, 5).await;
-        let next = step(&pool, &run_id, "next").await.1;
-        let expected = json!({ "text": text, "n": 1, "second": "second" });
-        assert!(
-            next["output"] == expected,
-            "{size}: a later step lost a value"
-        );
-        let output = &step(&pool, &run_id, "call").await.1["output"]["output"];
-        assert_eq!(output["isError"], json!(false), "{size}");
-        let kept = output.pointer("/content/0/text") == Some(&json!(text));
-        assert_eq!(kept, content, "{size}");
-        let kept = output.pointer("/raw/content/0/text") == Some(&json!(text));
-        assert_eq!(kept, raw_text, "{size}");
-    }
+/// Starts a run whose `call` step reads the MCP server at `url`.
+async fn start_mcp_run(pool: &PgPool, org_id: &str, url: &str, nodes: &Value) -> String {
+    seed_mcp_write_tool(pool, org_id, url).await;
+    sqlx::query("UPDATE mcp_tool_descriptors SET write_side = false WHERE connection_id = (SELECT id FROM mcp_connections WHERE org_id = $1)")
+        .bind(org_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let edges = json!([
+        { "from": "call", "to": "next" }, { "from": "call", "to": "join" },
+        { "from": "next", "to": "join" }, { "from": "join", "to": "joined" }
+    ]);
+    start(pool, org_id, nodes.clone(), edges, "").await
 }
 
 #[tokio::test]
-async fn a_large_mcp_answer_is_checked_and_read_whole() {
+async fn a_large_mcp_answer_reaches_every_reader() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {
         return;
     };
     allow_loopback_http();
     let engine = engine(&pool);
-    // At 100 KB the fields that `raw` repeats are not stored; at 200 KB `raw`
-    // loses its text too.
-    for size in [100 * 1024, 200 * 1024] {
-        let org_id = org("mcp-contract");
+    let nodes = json!([
+        { "id": "call", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "update" } },
+        { "id": "next", "type": "transform", "config": { "mapping": {
+            "text": "{{context.call.output.output.text}}",
+            "second": "{{context.call.output.output.raw.content.1.text}}"
+        } } },
+        { "id": "join", "type": "join", "config": { "sources": { "answer": "call", "next": "next" } } },
+        { "id": "joined", "type": "transform", "config": { "mapping": {
+            "text": "{{context.join.output.branches.answer.output.text}}"
+        } } }
+    ]);
+    let answer = |size: usize| {
         let text = "a".repeat(size);
         let content =
             json!([{ "type": "text", "text": text }, { "type": "text", "text": "second" }]);
         let answer = json!({ "jsonrpc": "2.0", "id": 2, "result": { "content": content } });
-        let (url, _) = http_stub(200, answer.to_string().leak()).await;
-        seed_mcp_write_tool(&pool, &org_id, &url).await;
-        sqlx::query("UPDATE mcp_tool_descriptors SET write_side = false WHERE connection_id = (SELECT id FROM mcp_connections WHERE org_id = $1)")
-            .bind(&org_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let nodes = json!([
-            { "id": "call", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "update" } },
-            { "id": "next", "type": "transform", "config": { "mapping": {
-                "text": "{{context.call.output.output.text}}",
-                "second": "{{context.call.output.output.content.1.text}}"
-            }}}
-        ]);
-        let whole = "context.call.output.output.content[1].text == 'second' && context.call.output.output.raw.content[0].text == context.call.output.output.text";
-        let edges = json!([{ "from": "call", "to": "next", "condition": whole }]);
-        let run_id = start(&pool, &org_id, nodes, edges, "").await;
-        let detector = |id: &str, source: &str| {
-            json!({
-                "id": id, "sourceNodeId": source, "kind": "expression", "passWhen": whole,
-                "action": "quarantine", "message": "The answer has no content"
-            })
-        };
-        let schema = json!({
-            "id": "shape", "sourceNodeId": "call", "kind": "schema", "action": "quarantine",
-            "message": "The answer has no content",
-            "schema": { "type": "object", "required": ["output"], "properties": {
-                "output": { "type": "object", "required": ["content"] }
-            }}
-        });
-        let part = json!([{ "type": "text", "text": "a" }, { "type": "text", "text": "second" }]);
-        let sample =
-            json!({ "output": { "content": part, "raw": { "content": part }, "text": "a" } });
-        let fixture = |id: &str, source: &str, expected: &str, output: &Value| json!({ "id": id, "sourceNodeId": source, "output": output, "expected": expected });
-        let recovery = json!({ "contract": {
-            "version": "2", "autonomyLevel": 0, "effects": [],
-            "failure": {
-                "technical": { "terminalNodeFailure": true, "stalledNode": true },
-                "semantic": {
-                    "mode": "deterministic",
-                    "detectors": [detector("own", "call"), schema, detector("later", "next")],
-                    "evaluationFixtures": [
-                        fixture("good", "call", "pass", &sample),
-                        fixture("bad", "call", "violation", &json!({})),
-                        fixture("later-bad", "next", "violation", &json!({}))
-                    ]
-                }
-            },
-            "evidence": { "required": ["failure_snapshot", "audit_trail", "terminal_outcome"] },
-            "repairs": { "allowed": ["config_patch"] },
-            "validation": { "minimumEvidenceLevel": "static" },
-            "approval": { "productionMutation": "required", "permission": "recovery.write" },
-            "verification": { "kind": "generation_bound_terminal_success" },
-            "recurrence": { "windowDays": 7 }
-        }});
-        sqlx::query("UPDATE runs SET input_json = jsonb_set(jsonb_set(input_json, '{workflow,recovery}', $2), '{workflow,outputs}', $3) WHERE id = $1")
-            .bind(&run_id)
-            .bind(&recovery)
-            .bind(json!({ "second": "{{context.call.output.output.content.1.text}}" }))
-            .execute(&pool)
-            .await
-            .unwrap();
-        run_until_settled(&engine, 5).await;
+        (text, answer.to_string().leak())
+    };
 
-        let cases: Vec<(String, Value)> = sqlx::query_as(
-            "SELECT detector_id, details_json FROM recovery_cases WHERE run_id = $1",
-        )
-        .bind(&run_id)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert!(cases.is_empty(), "{size}: {cases:?}");
-        let (status, outputs): (String, Value) =
-            sqlx::query_as("SELECT status, output_json FROM runs WHERE id = $1")
-                .bind(&run_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(status, "succeeded", "{size}");
-        assert_eq!(outputs, json!({ "second": "second" }), "{size}");
-        let next = step(&pool, &run_id, "next").await.1;
-        let expected = json!({ "text": text, "second": "second" });
-        assert!(
-            next["output"] == expected,
-            "{size}: a later step lost a value"
-        );
-        let stored: i32 = sqlx::query_scalar(
-            "SELECT max(octet_length(state_json::text)) FROM run_nodes WHERE run_id = $1",
-        )
-        .bind(&run_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(stored <= 257 * 1024, "{size}: stored {stored} bytes");
-        let events: i32 = sqlx::query_scalar(
-            "SELECT max(octet_length(payload::text)) FROM run_events WHERE run_id = $1",
-        )
-        .bind(&run_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(events <= 17 * 1024, "{size}: an event has {events} bytes");
-    }
+    let org_id = org("mcp-large");
+    let (text, body) = answer(100 * 1024);
+    let (url, seen) = http_stub(200, body).await;
+    let run_id = start_mcp_run(&pool, &org_id, &url, &nodes).await;
+    let detector = json!({
+        "id": "shape", "sourceNodeId": "call", "kind": "schema", "action": "quarantine",
+        "message": "The answer has no content",
+        "schema": { "type": "object", "required": ["output"], "properties": {
+            "output": { "type": "object", "required": ["raw"], "properties": {
+                "raw": { "type": "object", "required": ["content"] }
+            } }
+        } }
+    });
+    let fixture = |id: &str, expected: &str, output: Value| json!({ "id": id, "sourceNodeId": "call", "output": output, "expected": expected });
+    let recovery = json!({ "contract": {
+        "version": "2", "autonomyLevel": 0, "effects": [],
+        "failure": {
+            "technical": { "terminalNodeFailure": true, "stalledNode": true },
+            "semantic": { "mode": "deterministic", "detectors": [detector], "evaluationFixtures": [
+                fixture("good", "pass", json!({ "output": { "raw": { "content": [] } } })),
+                fixture("bad", "violation", json!({}))
+            ] }
+        },
+        "evidence": { "required": ["failure_snapshot", "audit_trail", "terminal_outcome"] },
+        "repairs": { "allowed": ["config_patch"] },
+        "validation": { "minimumEvidenceLevel": "static" },
+        "approval": { "productionMutation": "required", "permission": "recovery.write" },
+        "verification": { "kind": "generation_bound_terminal_success" },
+        "recurrence": { "windowDays": 7 }
+    } });
+    let mut workflow: Value = sqlx::query_scalar(
+        "UPDATE runs SET input_json = jsonb_set(input_json, '{workflow,recovery}', $2) WHERE id = $1 RETURNING input_json->'workflow'",
+    )
+    .bind(&run_id)
+    .bind(&recovery)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    run_until_settled(&engine, 8).await;
+    let checked: (String, i64) = sqlx::query_as(
+        "SELECT status, (SELECT count(*) FROM recovery_cases WHERE run_id = r.id) FROM runs r WHERE id = $1",
+    )
+    .bind(&run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(checked, ("succeeded".to_owned(), 0));
+    let read = async |run_id: &str| {
+        let next = step(&pool, run_id, "next").await.1;
+        assert!(next["output"] == json!({ "text": text, "second": "second" }));
+        let joined = step(&pool, run_id, "joined").await.1;
+        assert!(joined["output"] == json!({ "text": text }));
+    };
+    read(&run_id).await;
+    let sent = seen.lock().await.len();
+
+    let ring = SigningKeyRing::load(|_| None).expect("dev ring");
+    let mut state = app_state(&pool);
+    let config = AuthConfig::load(|_| None);
+    state.auth = Some(AuthResolver::new(pool.clone(), config, ring));
+    sqlx::query(
+        "INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $1, 'ana', 'admin')",
+    )
+    .bind(&org_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = janusly_server::build_router(state);
+    let post = async |path: &str, body: &Value| -> Value {
+        let request = axum::http::Request::post(path)
+            .header("x-org-id", &org_id)
+            .header("x-user-id", "ana")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let reply = tower::ServiceExt::oneshot(app.clone(), request)
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let kept = ["dslVersion", "id", "name", "nodes", "edges"];
+    let fields = workflow.as_object_mut().unwrap();
+    fields.retain(|key, _| kept.contains(&key.as_str()));
+    let saved = post("/workflows/save", &workflow).await;
+    assert!(saved.get("code").is_none(), "{saved}");
+    let draft = json!({ "workflow": workflow, "pins": { "call": { "sourceRunId": run_id } } });
+    let reply = post("/runs/draft-test", &draft).await;
+    let draft_run = reply["runId"].as_str().unwrap_or_else(|| panic!("{reply}"));
+    run_until_settled(&engine, 8).await;
+    read(draft_run).await;
+    assert_eq!(
+        seen.lock().await.len(),
+        sent,
+        "a pinned step called the server"
+    );
+
+    // Over the limit the whole output goes, as for any other step.
+    let org_id = org("mcp-over");
+    let (url, _) = http_stub(200, answer(600 * 1024).1).await;
+    let run_id = start_mcp_run(&pool, &org_id, &url, &nodes).await;
+    run_until_settled(&engine, 8).await;
+    let (status, state, _) = step(&pool, &run_id, "call").await;
+    assert_eq!(
+        (status.as_str(), &state["__truncated"]),
+        ("succeeded", &json!(true))
+    );
 }
 
 #[tokio::test]
