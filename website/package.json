@@ -18,9 +18,9 @@
     "@astrojs/sitemap": "^3.7.8",
     "@fontsource-variable/inter-tight": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "@iconify-json/lucide": "^1.2.167",
+    "@iconify-json/lucide": "^1.2.169",
     "@tailwindcss/vite": "^4.3.5",
-    "astro": "^7.5.2",
+    "astro": "^7.5.3",
     "astro-icon": "^1.1.5",
     "tailwindcss": "^4.3.2"
   },
@@ -28,7 +28,7 @@
     "@astrojs/check": "^0.9.12",
     "@types/node": "^26.6.12",
     "typescript": "^6.0.3",
-    "wrangler": "4.176.0"
+    "wrangler": "4.177.0"
   },
   "overrides": {
     "sharp": "0.35.5",
