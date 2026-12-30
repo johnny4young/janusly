@@ -13,7 +13,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "matched-path"] }
 base64 = "0.22"
 bytes = "1"
