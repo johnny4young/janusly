@@ -18,24 +18,43 @@ const POLL_MS: i32 = 25;
 const WRITE_CHUNK: usize = 512;
 /// How long a killed server may take to disappear.
 const REAP_LIMIT: Duration = Duration::from_secs(2);
-/// How long a dead server's stderr may take to reach its end.
+/// How long a dead server's output may take to reach its end.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A pipe end that never blocks past `stop`. A process that inherited the
-/// other end can keep it open for good, so an end of file may never come.
+/// A pipe end that `stop` ends: a write at once, a read after `DRAIN_LIMIT`, so
+/// that it takes what the server wrote before its end. A process that inherited
+/// the other end can keep it open for good, so an end of file may never come.
 pub struct StoppablePipe<P> {
     pipe: P,
     stop: Arc<AtomicBool>,
+    /// Set by the first read that sees `stop`.
+    read_until: Option<Instant>,
 }
 
 impl<P: AsFd> StoppablePipe<P> {
-    fn wait(&self, events: libc::c_short) -> io::Result<()> {
+    fn new(pipe: P, stop: Arc<AtomicBool>) -> Self {
+        Self {
+            pipe,
+            stop,
+            read_until: None,
+        }
+    }
+
+    fn stopped(&mut self, events: libc::c_short) -> bool {
+        if !self.stop.load(Ordering::Acquire) {
+            return false;
+        }
+        let now = Instant::now();
+        events != libc::POLLIN || now >= *self.read_until.get_or_insert(now + DRAIN_LIMIT)
+    }
+
+    fn wait(&mut self, events: libc::c_short) -> io::Result<()> {
         loop {
-            if self.stop.load(Ordering::Acquire) {
+            if self.stopped(events) {
                 return Err(io::Error::new(ErrorKind::TimedOut, "the server is gone"));
             }
             let mut fd = libc::pollfd {
@@ -243,15 +262,12 @@ impl StdioServer {
         let reader = {
             let (group, captured) = (group.clone(), captured.clone());
             let (stop, cap) = (stderr_stop.clone(), limits.stderr_cap);
-            let pipe = StoppablePipe { pipe: stderr, stop };
+            let pipe = StoppablePipe::new(stderr, stop);
             std::thread::spawn(move || read_stderr(pipe, cap, &captured, &group))
         };
         Ok(Self {
-            stdin: StoppablePipe {
-                pipe: stdin,
-                stop: Arc::clone(&stop),
-            },
-            stdout: BufReader::new(StoppablePipe { pipe: stdout, stop }),
+            stdin: StoppablePipe::new(stdin, Arc::clone(&stop)),
+            stdout: BufReader::new(StoppablePipe::new(stdout, stop)),
             group,
             done,
             timed_out,
@@ -267,10 +283,6 @@ impl StdioServer {
     pub fn finish(self) -> StdioEnd {
         self.done.store(true, Ordering::Release);
         let ended_alone = self.group.reap();
-        let limit = Instant::now() + DRAIN_LIMIT;
-        while !self.reader.is_finished() && Instant::now() < limit {
-            std::thread::sleep(Duration::from_millis(5));
-        }
         self.stderr_stop.store(true, Ordering::Release);
         let _ = self.reader.join();
         let _ = self.watchdog.join();
@@ -384,6 +396,58 @@ mod tests {
         );
         // SAFETY: the test started this process.
         unsafe { libc::kill(escaped.parse().unwrap(), libc::SIGKILL) };
+    }
+
+    fn wait_for_kill(server: &StdioServer) {
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !server.group.stop.load(Ordering::Acquire) {
+            assert!(Instant::now() < limit, "the server was not killed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn an_answer_outlives_the_kill_of_its_server() {
+        for (then, lifetime) in [
+            ("while :; do echo noise >&2; done", 60_000),
+            ("read -r wait", 1_000),
+        ] {
+            // Without a final newline, only the end of the stream ends the line.
+            let mut server = server(&format!("printf answer; {then}"), lifetime);
+            wait_for_kill(&server);
+            let refused = server.stdin.write(b"more").unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::TimedOut);
+            let mut answer = String::new();
+            server.stdout.read_line(&mut answer).unwrap();
+            assert_eq!(answer, "answer");
+            let end = server.finish();
+            assert_eq!(end.timed_out, lifetime == 1_000);
+            assert_eq!(end.stderr.exceeded, lifetime != 1_000);
+        }
+    }
+
+    #[test]
+    fn a_process_that_left_the_group_cannot_hold_stdout_after_the_kill() {
+        for then in ["sleep 60", r#"print "x" x 4096 while 1"#] {
+            let script = format!(
+                r#"perl -e 'use POSIX; exit if fork; POSIX::setsid(); $| = 1; print "$$\n"; {then}'; while :; do echo noise >&2; done"#
+            );
+            let mut server = server(&script, 60_000);
+            let escaped = line(&mut server);
+            wait_for_kill(&server);
+            let started = Instant::now();
+            let held = io::copy(&mut server.stdout, &mut io::sink()).unwrap_err();
+            assert_eq!(held.kind(), ErrorKind::TimedOut);
+            assert!(started.elapsed() < Duration::from_secs(5), "{then}");
+            assert!(
+                alive(&escaped),
+                "the test needs a process outside the group"
+            );
+            server.finish();
+            assert!(started.elapsed() < Duration::from_secs(10), "{then}");
+            // SAFETY: the test started this process.
+            unsafe { libc::kill(escaped.parse().unwrap(), libc::SIGKILL) };
+        }
     }
 
     #[test]
