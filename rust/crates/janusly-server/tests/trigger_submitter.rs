@@ -45,16 +45,7 @@ impl Office {
             set_org_config(pool, &org_id, key, value).await;
         }
         for (user, role) in [("ana", "editor"), ("bob", "admin"), ("carl", "admin")] {
-            sqlx::query(
-                "INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(&org_id)
-            .bind(user)
-            .bind(role)
-            .execute(pool)
-            .await
-            .unwrap();
+            add_member(pool, &org_id, user, role).await;
         }
         let workflow_id = format!("wf-{}", Uuid::new_v4());
         let dag = json!({
@@ -155,6 +146,27 @@ impl Office {
         (run_id, starter, state["waiting"].clone())
     }
 
+    /// Starts a run from an existing event or run, and reads what it waits for.
+    async fn start_again(&self, user: &str, path: &str, body: Value) -> (String, Value) {
+        let headers = [("x-user-id", user)];
+        let (status, answer) = self.call("POST", path, &headers, body.to_string()).await;
+        assert_eq!(status, 200, "{path} {answer}");
+        let (run_id, starter, waiting) = self.waiting().await;
+        assert_eq!(starter, user, "{path}");
+        (run_id, waiting)
+    }
+
+    async fn replay_event(&self, user: &str) -> (String, Value) {
+        let event: String = sqlx::query_scalar("SELECT id FROM trigger_events WHERE org_id = $1")
+            .bind(&self.org_id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        let path = format!("/v1/workflows/{}/replay-event", self.workflow_id);
+        self.start_again(user, &path, json!({ "triggerEventId": event }))
+            .await
+    }
+
     async fn approve(&self, waiting: &Value, user: &str) -> (u16, Value) {
         let body = json!({
             "approvalId": waiting["approvalId"],
@@ -181,6 +193,17 @@ impl Office {
             .to_string()
             .contains(waiting["approvalId"].as_str().unwrap())
     }
+}
+
+async fn add_member(pool: &PgPool, org_id: &str, user: &str, role: &str) {
+    sqlx::query("INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)")
+        .bind(Uuid::new_v4().to_string())
+        .bind(org_id)
+        .bind(user)
+        .bind(role)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 fn orders() -> Value {
@@ -367,4 +390,113 @@ async fn a_sender_is_barred_only_in_the_organization_of_the_event() {
     assert_eq!(ours.approve(&their_call, "carl").await.0, 404);
     assert_eq!(ours.approve(&our_call, "bob").await.0, 200);
     assert_eq!(theirs.approve(&their_call, "ana").await.0, 200);
+}
+
+#[tokio::test]
+async fn whoever_sent_an_event_cannot_approve_what_others_start_from_it() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let office = Office::open(&pool, orders()).await;
+    add_member(&pool, &office.org_id, "dan", "admin").await;
+    office.send_event(&[("x-user-id", "ana")], "e-1").await;
+    office.release(None).await;
+    let (first_run, _, waiting) = office.waiting().await;
+    assert_eq!(office.approve(&waiting, "bob").await.0, 200);
+    run_until_settled(&office.engine, 10).await;
+
+    let settle = async |waiting: &Value, barred: &[&str], label: &str| {
+        for user in barred {
+            let refused = office.approve(waiting, user).await;
+            assert_eq!(
+                code(&refused),
+                (403, "tool_approval_self"),
+                "{label} {user}"
+            );
+        }
+        assert_eq!(office.approve(waiting, "dan").await.0, 200, "{label}");
+        run_until_settled(&office.engine, 10).await;
+    };
+    let (_, waiting) = office.replay_event("bob").await;
+    settle(&waiting, &["ana", "bob"], "replay").await;
+    let (_, waiting) = office.replay_event("carl").await;
+    settle(&waiting, &["ana", "carl"], "second replay").await;
+
+    let from_call = |run: &str, key: &str| json!({ "sourceRunId": run, key: "call" });
+    let source = json!({ "sourceRunId": first_run });
+    let (_, waiting) = office.start_again("carl", "/runs/replay-lab", source).await;
+    settle(&waiting, &["ana", "carl"], "lab").await;
+    let source = from_call(&first_run, "forkNodeId");
+    let (_, waiting) = office
+        .start_again("carl", "/runs/replay-lab/fork", source)
+        .await;
+    settle(&waiting, &["ana", "carl"], "fork").await;
+    let source = from_call(&first_run, "nodeId");
+    let (rerun, waiting) = office.start_again("bob", "/runs/rerun", source).await;
+    settle(&waiting, &["ana", "bob"], "rerun").await;
+    let source = from_call(&rerun, "nodeId");
+    let (_, waiting) = office.start_again("carl", "/runs/rerun", source).await;
+    settle(&waiting, &["ana", "bob", "carl"], "rerun of a rerun").await;
+}
+
+#[tokio::test]
+async fn a_replay_keeps_unknown_and_no_person_apart() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    for (stored, refused) in [(None, true), (Some("system:webhook:github"), false)] {
+        let office = Office::open(&pool, orders()).await;
+        office.send_event(&[("x-user-id", "ana")], "e-1").await;
+        office.release(None).await;
+        office.waiting().await;
+        sqlx::query("UPDATE trigger_events SET submitted_by = $2 WHERE org_id = $1")
+            .bind(&office.org_id)
+            .bind(stored)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, waiting) = office.replay_event("bob").await;
+        let answer = office.approve(&waiting, "ana").await;
+        let expected = (403, "tool_approval_submitter_unknown");
+        assert_eq!(code(&answer) == expected, refused, "{}", answer.1);
+        assert_eq!(answer.0 == 200, !refused, "{}", answer.1);
+    }
+}
+
+/// A dead-letter replay (by hand or by auto-healing) links its run as `replay`,
+/// and a child run as `subworkflow`.
+#[tokio::test]
+async fn a_linked_run_inherits_the_sender() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let office = Office::open(&pool, orders()).await;
+    office.send_event(&[("x-user-id", "ana")], "e-1").await;
+    office.release(None).await;
+    let (source, _, _) = office.waiting().await;
+    for (link, node) in [("replay", None), ("subworkflow", Some("call"))] {
+        let run_id = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO runs (id, org_id, workflow_version_id, status, created_by, parent_run_id, parent_node_id, parent_link_kind, input_json) VALUES ($1, $2, $1, 'succeeded', 'system:auto-healing', $3, $4, $5, '{}')")
+            .bind(&run_id)
+            .bind(&office.org_id)
+            .bind(&source)
+            .bind(node)
+            .bind(link)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let requesters = janusly_db::engine_extras::list_tool_approval_requesters_tx(
+            &mut conn, &run_id, "call", 32,
+        )
+        .await
+        .unwrap();
+        assert!(
+            requesters.contains(&"ana".to_owned()),
+            "{link} {requesters:?}"
+        );
+    }
 }

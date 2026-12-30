@@ -128,7 +128,7 @@ run's completion lock. The request records:
     with input (`resume`), a redrive that replaced the document (`fix`), a
     person who created or applied a semantic output replacement (`output`),
     a service-token starter (`service`), and whoever sent the trigger event
-    the run started from (`submit`, copied from `trigger_events.submitted_by`);
+    the run started from or replays (`submit`, copied from `trigger_events.submitted_by`);
   - in this run and the runs above it: a plain redrive (`redrive`), whose
     re-run steps can feed this call;
   - the creators up the lineage, and everyone an earlier request for the same

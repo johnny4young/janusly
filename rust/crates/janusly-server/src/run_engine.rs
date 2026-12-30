@@ -348,6 +348,20 @@ fn rerun_row_moved(seed: &RerunSeed, row: &RunNodeRow) -> bool {
     }
 }
 
+/// Whoever sent the event a run starts from, or copies, may not approve its calls.
+async fn record_submitter_tx(
+    conn: &mut sqlx::PgConnection,
+    run_id: &str,
+    submitted_by: Option<&str>,
+) -> Result<(), RawStartError> {
+    let submitter = submitted_by
+        .filter(|id| !id.is_empty())
+        .unwrap_or(UNKNOWN_SUBMITTER_ACTOR_ID);
+    db_rl::record_run_actor_tx(conn, run_id, "", "submit", submitter)
+        .await
+        .map_err(|_| RawStartError::Internal)
+}
+
 pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String, RawStartError> {
     let mut payload = input.input.unwrap_or_else(|| Value::Object(Map::new()));
     if let Some(ref schema) = input.workflow.inputs {
@@ -453,7 +467,9 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
         )
         .await
         {
-            Ok(Some(_)) => {}
+            Ok(Some(submitter)) => {
+                record_submitter_tx(&mut tx, &run_id, submitter.as_deref()).await?;
+            }
             Ok(None) => return Err(RawStartError::SourceGone),
             Err(_) => return Err(RawStartError::Internal),
         }
@@ -539,14 +555,11 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
             input.org_id,
             input.trigger_event_id,
             &run_id,
-            UNKNOWN_SUBMITTER_ACTOR_ID,
         )
         .await
         .map_err(|_| RawStartError::Internal)?
         .ok_or(RawStartError::TriggerEventConflict)?;
-        db_rl::record_run_actor_tx(&mut tx, &run_id, "", "submit", &submitter)
-            .await
-            .map_err(|_| RawStartError::Internal)?;
+        record_submitter_tx(&mut tx, &run_id, submitter.as_deref()).await?;
     }
 
     let published_at = Utc::now();

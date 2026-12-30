@@ -160,13 +160,14 @@ pub async fn get_latest_workflow_rollout(
     .await
 }
 
+/// Returns the stored `submitted_by` of the locked event, or `None` when it is gone.
 pub async fn lock_source_trigger_event_tx(
     conn: &mut PgConnection,
     org_id: &str,
     id: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT id FROM trigger_events WHERE id = $1 AND org_id = $2 FOR KEY SHARE",
+) -> Result<Option<Option<String>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT submitted_by FROM trigger_events WHERE id = $1 AND org_id = $2 FOR KEY SHARE",
     )
     .bind(id)
     .bind(org_id)
@@ -244,26 +245,24 @@ pub async fn record_run_actor_tx(
     Ok(())
 }
 
-/// Returns who submitted the claimed event, or `None` when another start owns it.
-/// A row without a submitter answers `unknown_submitter`.
+/// Returns the stored `submitted_by` of the claimed event, or `None` when another
+/// start owns it.
 pub async fn claim_trigger_event_start_tx(
     conn: &mut PgConnection,
     org_id: &str,
     event_id: &str,
     run_id: &str,
-    unknown_submitter: &str,
-) -> Result<Option<String>, sqlx::Error> {
+) -> Result<Option<Option<String>>, sqlx::Error> {
     sqlx::query_scalar(
         "UPDATE trigger_events \
          SET status = 'started', run_id = $3, skipped_reason = NULL, \
              backfill_claim_token = NULL, backfill_claimed_at = NULL \
          WHERE org_id = $1 AND id = $2 AND status IN ('received', 'buffered') AND run_id IS NULL \
-         RETURNING coalesce(nullif(submitted_by, ''), $4::text)",
+         RETURNING submitted_by",
     )
     .bind(org_id)
     .bind(event_id)
     .bind(run_id)
-    .bind(unknown_submitter)
     .fetch_optional(conn)
     .await
 }

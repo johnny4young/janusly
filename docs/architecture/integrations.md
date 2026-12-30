@@ -423,7 +423,8 @@ started through the shared run-start service, so it keeps every start gate,
 including `runs.requireSavedWorkflow`. Replays execute strictly in
 validation mode (`replayMode = "validation"`), suppressing all write effects,
 leave the source `trigger_events` row untouched, and record
-`workflow.trigger_event.replayed` in the audit trail.
+`workflow.trigger_event.replayed` in the audit trail. Both whoever sent
+the event and whoever replays it count as requesters of the replay's approvals.
 
 ## Signed Slack interactive decisions and approval nudges
 
