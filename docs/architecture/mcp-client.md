@@ -27,7 +27,10 @@ cap is stopped; an answer it already gave still counts, and the run records an
 
 An answer has exactly these fields: `output.isError`, `output.text` (the first
 text), `output.structuredContent` and `output.raw` (the whole result). Read any
-other part from `raw`, for example `output.raw.content`. An answer over the
+other part from `raw`, for example `output.raw.content`. A result field that the
+protocol does not define is dropped, and a warning in the log names it. A result
+or a content item that does not follow the protocol fails the step; a
+write-capable call may have written by then, so it is not retried. An answer over the
 1,000,000-byte limit of a stored step is replaced by a truncation marker, as for
 any other step. The input check knows required fields, property types and `additionalProperties: false`. A schema part
 it does not know, such as `patternProperties` or `$ref`, is left to the server.

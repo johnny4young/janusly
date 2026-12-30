@@ -2,6 +2,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, PAD};
 use chrono::Utc;
 use http::Method;
 use janusly_core::dag_exec::TextLimit;
@@ -16,6 +19,7 @@ use janusly_core::workflow::{CLIENT_WRITE_GATE, WriteGate, WriteGateResult};
 use janusly_db::credentials::{NewAuditLog, insert_audit_log_row, insert_audit_log_row_tx};
 use janusly_db::mcp::{self as db_mcp, McpConnectionRow, UpsertMcpToolDescriptorParams};
 use janusly_db::workflow_meta as db_meta;
+use serde::{Deserialize, Deserializer, de};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use url::Url;
@@ -931,21 +935,29 @@ pub async fn execute_mcp_tool(
         other => Err((String::new(), format!("unsupported MCP transport: {other}"))),
     };
 
-    let mut envelope = match call_res {
-        Ok(output) => McpToolEnvelope {
+    let sandbox_code = if stderr.exceeded { STDERR_EXCEEDED } else { "" };
+    let answer = call_res.and_then(|result| {
+        let answer = normalize_output(result);
+        answer.map_err(|error| (sandbox_code.to_owned(), error))
+    });
+    if let Ok((_, dropped)) = &answer
+        && !dropped.is_empty()
+    {
+        let names = dropped.iter().take(20).map(|n| short_error(n, scope));
+        let fields = names.collect::<Vec<_>>();
+        tracing::warn!(org_id, alias = %conn.alias, tool = %desc.name, ?fields, "dropped the fields of an mcp result that the protocol does not define");
+    }
+    let mut envelope = match answer {
+        Ok((output, _)) => McpToolEnvelope {
             ok: true,
             error: String::new(),
-            output: scope.redact(&normalize_output(output)),
+            output: scope.redact(&output),
             latency_ms: started.elapsed().as_millis() as i64,
             connection_alias: conn.alias,
             tool_name: desc.name,
             transport: conn.transport,
             write_side: desc.write_side,
-            sandbox_failure_code: if stderr.exceeded {
-                STDERR_EXCEEDED.to_owned()
-            } else {
-                String::new()
-            },
+            sandbox_failure_code: sandbox_code.to_owned(),
             stderr_tail: String::new(),
         },
         Err((sandbox_code, err)) => fail(
@@ -1029,13 +1041,131 @@ fn tool_error_text(result: &Value) -> String {
         .to_owned()
 }
 
+/// The fields of a content item that the protocol types. An item that does not
+/// decode fails the call; null counts as absent.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct WireContent {
+    r#type: Option<String>,
+    text: Option<String>,
+    mime_type: Option<String>,
+    #[serde(default, deserialize_with = "base64_text")]
+    data: (),
+    resource: Option<WireResource>,
+    uri: Option<String>,
+    name: Option<String>,
+    title: Option<String>,
+    description: Option<String>,
+    size: Option<i64>,
+    #[serde(rename = "_meta")]
+    meta: Option<Map<String, Value>>,
+    annotations: Option<WireAnnotations>,
+    icons: Option<Vec<WireIcon>>,
+    id: Option<String>,
+    input: Option<Map<String, Value>>,
+    tool_use_id: Option<String>,
+    content: Option<Vec<Option<WireContent>>>,
+    is_error: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct WireResource {
+    uri: Option<String>,
+    mime_type: Option<String>,
+    text: Option<String>,
+    #[serde(default, deserialize_with = "base64_text")]
+    blob: (),
+    #[serde(rename = "_meta")]
+    meta: Option<Map<String, Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct WireAnnotations {
+    audience: Option<Vec<Option<String>>>,
+    last_modified: Option<String>,
+    priority: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct WireIcon {
+    src: Option<String>,
+    mime_type: Option<String>,
+    sizes: Option<Vec<Option<String>>>,
+    theme: Option<String>,
+}
+
+fn base64_text<'de, D: Deserializer<'de>>(from: D) -> Result<(), D::Error> {
+    let lenient = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        PAD.with_decode_allow_trailing_bits(true),
+    );
+    let text = Option::<String>::deserialize(from)?.unwrap_or_default();
+    let decoded = lenient.decode(text.replace(['\r', '\n'], ""));
+    decoded.map(drop).map_err(de::Error::custom)
+}
+
+impl WireContent {
+    fn has_known_type(&self, nested: bool) -> bool {
+        match self.r#type.as_deref().unwrap_or("") {
+            "text" | "image" | "audio" | "resource_link" | "resource" => true,
+            "tool_use" => !nested,
+            "tool_result" if !nested => self.content.iter().flatten().all(|part| {
+                let part = part.as_ref();
+                part.is_some_and(|part| part.has_known_type(true))
+            }),
+            _ => false,
+        }
+    }
+}
+
+/// Where a result breaks the protocol. Never quotes the server's value.
+fn invalid_result_field(raw: &Map<String, Value>) -> Option<String> {
+    let wrong = |key: &str, check: fn(&Value) -> bool| {
+        raw.get(key).is_some_and(|v| !v.is_null() && !check(v))
+    };
+    let fields = [
+        ("content", wrong("content", Value::is_array)),
+        ("isError", wrong("isError", Value::is_boolean)),
+        ("resultType", wrong("resultType", Value::is_string)),
+        ("_meta", wrong("_meta", Value::is_object)),
+        ("inputRequests", wrong("inputRequests", Value::is_object)),
+    ];
+    if let Some((key, _)) = fields.iter().find(|(_, wrong)| *wrong) {
+        return Some((*key).to_owned());
+    }
+    let mut parts = raw.get("content")?.as_array()?.iter();
+    let decodes = |part: &Value| {
+        part.is_object()
+            && WireContent::deserialize(part).is_ok_and(|part| part.has_known_type(false))
+    };
+    let index = parts.position(|part| !decodes(part))?;
+    Some(format!("content.{index}"))
+}
+
 /// The object a workflow reads: the first text, the structured content and, under
-/// `raw`, the result with the fields that the protocol defines.
-fn normalize_output(result: Value) -> Value {
+/// `raw`, the result with the fields that the protocol defines. The names of the
+/// other fields come second.
+fn normalize_output(result: Value) -> Result<(Value, Vec<String>), String> {
     let mut raw = match result {
         Value::Object(result) => result,
-        _ => Map::new(),
+        Value::Null => Map::new(),
+        _ => return Err("mcp tool returned an invalid result: not an object".to_owned()),
     };
+    if let Some(field) = invalid_result_field(&raw) {
+        return Err(format!("mcp tool returned an invalid result: {field}"));
+    }
+    raw.remove("isError");
+    let dropped = raw
+        .keys()
+        .filter(|key| !RESULT_FIELDS.contains(&key.as_str()));
+    let dropped = dropped.cloned().collect();
     raw.retain(|key, _| RESULT_FIELDS.contains(&key.as_str()));
     if !raw.get("content").is_some_and(Value::is_array) {
         raw.insert("content".to_owned(), json!([]));
@@ -1049,7 +1179,7 @@ fn normalize_output(result: Value) -> Value {
         output["structuredContent"] = structured.clone();
     }
     output["raw"] = raw;
-    output
+    Ok((output, dropped))
 }
 
 async fn call_tool_http(
@@ -1250,8 +1380,62 @@ mod tests {
                 json!({ "isError": false, "raw": { "content": [] } }),
             ),
         ] {
-            assert_eq!(normalize_output(result), output);
+            assert_eq!(normalize_output(result).unwrap().0, output);
         }
+        let extra = json!({ "content": [], "isError": false, "echo": "value" });
+        assert_eq!(normalize_output(extra).unwrap().1, ["echo"]);
+    }
+
+    #[test]
+    fn a_result_that_does_not_decode_is_an_error_without_its_values() {
+        let part = |part: Value| json!({ "content": [{ "type": "text", "text": "a" }, part] });
+        for (result, field) in [
+            (json!("secret"), "not an object"),
+            (json!(["secret"]), "not an object"),
+            (json!({ "content": "secret" }), "content"),
+            (json!({ "content": { "type": "text" } }), "content"),
+            (json!({ "isError": "secret" }), "isError"),
+            (json!({ "_meta": "secret" }), "_meta"),
+            (part(json!("secret")), "content.1"),
+            (part(Value::Null), "content.1"),
+            (part(json!({ "text": "secret" })), "content.1"),
+            (part(json!({ "type": "secret" })), "content.1"),
+            (part(json!({ "type": "text", "text": 7 })), "content.1"),
+            (
+                part(json!({ "type": "image", "data": "secret%" })),
+                "content.1",
+            ),
+            (
+                part(json!({ "type": "resource", "resource": "secret" })),
+                "content.1",
+            ),
+            (
+                part(json!({ "type": "resource_link", "size": "1" })),
+                "content.1",
+            ),
+            (
+                part(json!({ "type": "tool_result", "content": [{ "type": "tool_use" }] })),
+                "content.1",
+            ),
+        ] {
+            let error = normalize_output(result).unwrap_err();
+            assert_eq!(
+                error,
+                format!("mcp tool returned an invalid result: {field}")
+            );
+        }
+        for part in [
+            json!({ "type": "text", "text": null, "priority": "high" }),
+            json!({ "type": "image", "data": "aG\nk=", "mimeType": "image/png" }),
+            json!({ "type": "resource", "resource": { "uri": "a", "text": "b" } }),
+            json!({ "type": "resource_link", "size": 3, "icons": [{ "src": "a" }] }),
+            json!({ "type": "tool_result", "content": [{ "type": "text", "text": "a" }] }),
+            json!({ "type": "text", "annotations": { "audience": ["user"], "priority": 0.5 } }),
+        ] {
+            let output = normalize_output(json!({ "content": [part] })).unwrap().0;
+            assert_eq!(output["raw"]["content"], json!([part]));
+        }
+        assert!(normalize_output(Value::Null).is_ok());
     }
 
     #[test]

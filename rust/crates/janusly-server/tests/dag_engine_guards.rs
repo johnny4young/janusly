@@ -175,6 +175,65 @@ async fn mcp_write_needs_the_server_and_the_organization() {
 }
 
 #[tokio::test]
+async fn an_invalid_mcp_result_fails_and_a_write_is_not_repeated() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let _server = EnvSwitch::on(CLIENT_WRITE_GATE.setting);
+    let normal = json!({ "content": [{ "type": "text", "text": "done" }] });
+    for (result, write_side, expected, attempts) in [
+        (json!({ "content": "s3cr3t" }), true, "failed", 1),
+        (json!("s3cr3t"), true, "failed", 1),
+        (json!("s3cr3t"), false, "failed", 3),
+        (normal, true, "succeeded", 1),
+    ] {
+        let org_id = org("mcp-invalid");
+        set_org_config(&pool, &org_id, CLIENT_WRITE_GATE.consent, json!(true)).await;
+        let answer = json!({ "jsonrpc": "2.0", "id": 2, "result": result }).to_string();
+        let (url, _) = http_stub(200, answer.leak()).await;
+        seed_mcp_write_tool(&pool, &org_id, &url).await;
+        sqlx::query("UPDATE mcp_tool_descriptors SET write_side = $2 WHERE connection_id = (SELECT id FROM mcp_connections WHERE org_id = $1)")
+            .bind(&org_id)
+            .bind(write_side)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let nodes = json!([{ "id": "call", "type": "mcp_tool", "config": {
+            "connectionAlias": "crm", "toolName": "update", "retry": { "maxAttempts": 3, "delayMs": 0 }
+        } }]);
+        let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+        for _ in 0..8 {
+            sqlx::query("UPDATE run_wakeups SET wake_at = now() - interval '1 minute'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            run_until_settled(&engine, 5).await;
+        }
+        let (status, _, error) = step(&pool, &run_id, "call").await;
+        assert_eq!(status, expected, "{result}: {error}");
+        let calls: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'mcp_tool.completed'",
+        )
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(calls, attempts, "{result}: {error}");
+        if expected == "failed" {
+            let error = error.to_string();
+            assert!(
+                error.contains("mcp tool returned an invalid result"),
+                "{error}"
+            );
+            assert!(!error.contains("s3cr3t"), "{error}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn agent_http_is_limited_to_the_authored_request() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {
