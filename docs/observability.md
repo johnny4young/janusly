@@ -113,7 +113,8 @@ for the spans.
 
 Export runs on its own thread behind a bounded queue. When the collector is down
 or slow, spans are dropped without a retry, requests and runs do not wait, the
-first failure is logged, and shutdown waits two seconds at most. A wrong setting
+first failure is logged, and shutdown waits two seconds at most. `RUST_LOG`
+filters the log only, so it never hides a span. A wrong setting
 logs `traces are off` with the name of the variable, and the server starts.
 
 ## Local stack

@@ -350,6 +350,8 @@ async fn a_replay_shares_one_trace_id_with_its_subworkflows() {
     let server = Server::start(&[
         ("OTEL_EXPORTER", "otlp"),
         ("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint),
+        // The log filter must not hide spans.
+        ("RUST_LOG", "off,[call]=error"),
     ])
     .await;
     let child = format!("wf-{}", Uuid::new_v4());
@@ -410,6 +412,8 @@ async fn a_replay_shares_one_trace_id_with_its_subworkflows() {
     assert_eq!(runs.len(), 3);
     let trace_id = runs[0].1.clone().expect("a trace id");
     let spans = collector.spans();
+    let statement = |span: &Value| span["kind"] == 3;
+    assert!(spans.iter().any(statement), "no statement span");
     for (run_id, id) in &runs {
         assert_eq!(id.as_ref(), Some(&trace_id));
         for name in ["run.start", "node.execute"] {

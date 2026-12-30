@@ -351,8 +351,8 @@ pub fn node_span(claim: &ClaimedNodeRow, node_type: &str, trace_id: Option<&str>
 struct StatementSpans;
 
 /// `JANUSLY_DB_TRACING=off` leaves these out; they need an exporter in any case.
-/// A filter turns the layer off: with a `None` layer, `tracing::enabled!` says
-/// yes to everything, and the panic hook relies on it.
+/// A filter turns the layer off: with a `None` layer, SQLx would build an event
+/// for every statement.
 pub fn statement_spans<S>() -> impl Layer<S>
 where
     S: Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
