@@ -131,7 +131,7 @@ jobs:
         run: |
           (cd web && node scripts/generate-api-types.mjs)
           (cd web && node scripts/generate-api-guards.mjs)
-          git diff --exit-code -- schema.sql contract web/src/lib/api-types.generated.ts web/src/lib/api-guards
+          git diff --exit-code -- web/src/lib/api-types.generated.ts web/src/lib/api-guards
           test -z "$(git status --porcelain -- web/src/lib/api-guards)"
 
   backend:
@@ -197,9 +197,15 @@ jobs:
         run: |
           cargo run --bin janusly -- migrate
           cargo run --bin janusly -- migrate
+      - name: The schema dump matches the baseline
+        run: |
+          bash scripts/schema-dump.sh container:${{ job.services.postgres.id }}
+          git diff --exit-code -- schema.sql
       - name: PostgreSQL 18 DAG engine and background loop integration tests
         working-directory: rust
-        run: cargo test --test dag_engine_e2e -- --nocapture
+        run: |
+          cargo test --test dag_engine_e2e --test dag_engine_guards
+          cargo test -p janusly-server --lib -- --ignored
 
   e2e-image:
     name: Build E2E image

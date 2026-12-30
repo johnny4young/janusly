@@ -34,7 +34,7 @@ make db-reset CONFIRM=reset && make db-up && make migrate
 | Rust unit & contract | `cd rust && cargo test --workspace --lib --bins --test server_http --test outbound_http_ssrf` | Rust toolchain (`rust/rust-toolchain.toml`, 1.101.0) |
 | Host test ladder | `make test` | Rust (`rust/rust-toolchain.toml`), git, jq, python3, Node (`.nvmrc`), pinned pnpm, installed `web/` dependencies and Playwright Chromium |
 | CI classification/gate | `make test-ci` | git, bash, jq, python3; fixture repositories only; the same harness regressions as the CI `Changed paths` job |
-| Rust integration (PG18) | `make test-integration` | `JANUSLY_DATABASE_URL` pointing at a migrated PostgreSQL 18 database; runs `cd rust && cargo test --test dag_engine_e2e -- --nocapture` |
+| Rust integration (PG18) | `make test-integration` | `JANUSLY_DATABASE_URL` pointing at a migrated PostgreSQL 18 database; runs `dag_engine_e2e`, `dag_engine_guards` and the ignored library tests |
 | Web unit (jsdom) | `cd web && pnpm test` | nothing; CSS is not parsed |
 | Web browser (Chromium) | `cd web && pnpm test:browser` | Playwright browsers |
 | Web auth callback | `cd web && pnpm test:auth-e2e` | Playwright browsers; builds its own Supabase-configured bundle and fakes the auth server |
@@ -48,7 +48,7 @@ compose project, migrates twice (the second run must be a no-op), regenerates
 `schema.sql` and checks it for drift, runs `make generate` drift, `make lint`
 (`cargo clippy --workspace --all-targets -- -D warnings` plus web lint/typecheck),
 Rust workspace unit/contract tests, PostgreSQL 18 integration tests
-(`dag_engine_e2e`), the web verify (`audit:ci`, lint, app/unit/E2E typecheck,
+(`dag_engine_e2e`, `dag_engine_guards`, ignored library tests), the web verify (`audit:ci`, lint, app/unit/E2E typecheck,
 unit, scripts, browser, auth callback, build, `bundle-check`) and the e2e lane,
 then ends with `git diff --exit-code`. Commit first, verify after, and do not
 touch tracked files while it runs.
@@ -108,7 +108,7 @@ COMPOSE_PROJECT_NAME=janusly-w1 JANUSLY_POSTGRES_HOST_PORT=15499 \
   docker compose -p janusly-w1 up -d --wait postgres
 make migrate DB_URL='postgres://janusly:janusly-local@127.0.0.1:15499/janusly?sslmode=disable'
 JANUSLY_DATABASE_URL='postgres://janusly:janusly-local@127.0.0.1:15499/janusly?sslmode=disable' \
-  cargo test --manifest-path rust/Cargo.toml --test dag_engine_e2e -- --nocapture
+  cargo test --manifest-path rust/Cargo.toml --test dag_engine_e2e --test dag_engine_guards
 docker compose -p janusly-w1 down --volumes   # when done — do not leave it running
 ```
 
@@ -156,8 +156,9 @@ exact dev dependency restored with `npm ci`, not a floating `npx` download.
 
 The `integration` job runs against its own PostgreSQL 18 service container
 (`pgvector/pgvector:pg18`), checks `scripts/process-config.test.sh`, applies
-`cargo run --bin janusly -- migrate` twice to verify idempotency, and runs
-`cargo test --test dag_engine_e2e -- --nocapture`. Product artifacts run only
+`cargo run --bin janusly -- migrate` twice to verify idempotency, checks
+`schema.sql` against that database, and runs the same tests as
+`make test-integration`. A missing `JANUSLY_DATABASE_URL` fails them in CI. Product artifacts run only
 on product-changing pushes after **CI gate** succeeds, not website- or
 documentation-only pushes.
 
