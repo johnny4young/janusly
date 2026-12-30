@@ -37,7 +37,9 @@ sharing one credential should declare a retry policy or raise
 `http.rateLimitPerMin`.
 
 All outbound HTTP uses the shared policy: scheme and target validation, DNS
-pinning, redirect revalidation, timeout, and response byte limits. Streamed
+pinning, redirect revalidation, timeout, and response byte limits. Opening a
+connection may take 90% of the time that is left. If it never opens, nothing was
+sent, so a write step may be retried unless an earlier redirect hop was. Streamed
 responses must be consumed inside the same executor invocation.
 Tenant defaults and per-node overrides share one strict integer grammar and
 retain process ceilings of 600,000 ms, 64 MiB, and 20 redirects; malformed or

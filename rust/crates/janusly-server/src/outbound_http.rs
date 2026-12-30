@@ -17,6 +17,9 @@ use reqwest::redirect::Policy;
 use reqwest::tls;
 use url::Url;
 
+/// Part of the remaining time that opening one connection may take.
+const CONNECT_SHARE: f64 = 0.9;
+
 pub type ResolveFuture = Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send>>;
 pub type DnsResolver = Box<dyn Fn(String, u16) -> ResolveFuture + Send + Sync>;
 
@@ -157,7 +160,10 @@ pub async fn fetch_http_target_with_policy(
 
         let pinned_addrs = resolve_and_pin(&current_url, policy, remaining, timeout_ms).await?;
 
+        // Shorter than the whole limit, so that a connection that never opened is
+        // told apart from a request that may have arrived.
         let mut builder = reqwest::Client::builder()
+            .connect_timeout(remaining.mul_f64(CONNECT_SHARE))
             .redirect(Policy::none())
             .min_tls_version(tls::Version::TLS_1_2)
             .timeout(remaining)
