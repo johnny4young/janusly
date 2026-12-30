@@ -60,7 +60,9 @@ mixes `{{...}}` with `catalog(`, makes its candidate ineligible.
 
 A value from a run is never read as a template. When a loop, a crew agent or a
 transform receives text that contains `{{...}}`, that text is passed on as it is;
-only the references written in the workflow resolve.
+only the references written in the workflow resolve. In those steps an
+`{{inputs.*}}` reference may lead to another one, up to four in a row; a longer
+chain, or one that comes back to itself, reads as unresolved.
 
 Edge conditions and outputs read the run input as `context.input`. It was always
 missing there in earlier versions, so a saved workflow can now evaluate

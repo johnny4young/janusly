@@ -440,6 +440,11 @@ pub fn mask_persistence_only_refs(template: &str) -> String {
 pub const MIN_REDACTED_LENGTH: usize = 4;
 pub const MAX_RECORDED_UNRESOLVED_PATHS: usize = 20;
 
+/// A longer chain of `{{inputs.*}}` references reads as unresolved, and so does
+/// one that comes back to itself.
+const MAX_AUTHORED_INPUT_DEPTH: usize = 4;
+const MAX_AUTHORED_INPUT_READS: usize = 10_000;
+
 type SecretLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 #[derive(Default)]
@@ -453,7 +458,7 @@ pub struct RenderOptions<'a> {
     pub catalog: Option<&'a CatalogAnswers>,
     pub second_pass: Option<SecondPass<'a>>,
     /// `inputs` is this config as authored, so what a reference to it returns is
-    /// rendered too, once. For nodes whose config a later pass reads again.
+    /// rendered too. For nodes whose config a later pass reads again.
     pub authored_inputs: bool,
 }
 
@@ -471,7 +476,9 @@ struct RenderState<'a> {
     unresolved: BTreeSet<String>,
     redacted: Vec<String>,
     deferred_spans: HashSet<String>,
-    in_authored_input: bool,
+    /// The `inputs.*` references being followed, outermost first.
+    authored_inputs: Vec<String>,
+    authored_reads: usize,
 }
 
 pub fn render_template_with_redactions(
@@ -484,7 +491,8 @@ pub fn render_template_with_redactions(
         unresolved: BTreeSet::new(),
         redacted: Vec::new(),
         deferred_spans: HashSet::new(),
-        in_authored_input: false,
+        authored_inputs: Vec::new(),
+        authored_reads: 0,
     };
     let path = opts.second_pass.as_ref().map_or("", |pass| &pass.path);
     let rendered = state.value(value, path, 0, scope)?;
@@ -592,9 +600,17 @@ impl RenderState<'_> {
             && expr.starts_with("inputs.")
             && !self.in_authored_input
         {
-            self.in_authored_input = true;
+            self.authored_reads += 1;
+            if self.authored_inputs.len() >= MAX_AUTHORED_INPUT_DEPTH
+                || self.authored_reads > MAX_AUTHORED_INPUT_READS
+                || self.authored_inputs.iter().any(|open| open == expr)
+            {
+                self.track_unresolved(expr);
+                return Ok(Some(Value::Null));
+            }
+            self.authored_inputs.push(expr.to_owned());
             let rendered = self.value(authored, path, value_at, scope);
-            self.in_authored_input = false;
+            self.authored_inputs.pop();
             return rendered.map(Some);
         }
         Ok(Some(found.cloned().unwrap_or_default()))

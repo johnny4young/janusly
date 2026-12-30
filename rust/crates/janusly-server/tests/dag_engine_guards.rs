@@ -2270,7 +2270,13 @@ async fn templates_inside_run_data_stay_text() {
         { "id": "private", "type": "transform", "config": { "mapping": { "pin": "pin-4821" } } },
         { "id": "copy", "type": "transform", "config": {
             "note": "{{context.private.output.pin}}",
-            "mapping": { "text": "{{context.input.text}}", "own": "{{inputs.note}}" }
+            "far": "<{{inputs.note}}>",
+            "data": "{{context.input.text}}",
+            "round": "{{inputs.trip}}", "trip": "{{inputs.round}}",
+            "mapping": {
+                "text": "{{context.input.text}}", "own": "{{inputs.note}}", "far": "{{inputs.far}}",
+                "data": "{{inputs.data}}", "round": "{{inputs.round}}"
+            }
         }},
         { "id": "map", "type": "loop", "config": {
             "items": ["{{context.input.text}}"],
@@ -2313,7 +2319,7 @@ async fn templates_inside_run_data_stay_text() {
         let upper = text.to_uppercase();
         assert_eq!(
             output("copy").await,
-            json!({ "text": text, "own": "pin-4821" })
+            json!({ "text": text, "own": "pin-4821", "far": "<pin-4821>", "data": text, "round": "" })
         );
         assert_eq!(
             output("map").await["results"],
