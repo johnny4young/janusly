@@ -427,6 +427,14 @@ pub async fn maybe_trip_circuit_breaker(
     if workflow_id.is_empty() || !is_circuit_breaker_enabled() {
         return;
     }
+    let Ok(Some(run)) = db_dw::get_run_execution(pool, run_id).await else {
+        return;
+    };
+    // A rerun is an operator's attempt, not production traffic: its failure must
+    // not pause the workflow, even by re-reading an older streak.
+    if run.parent_link_kind.as_deref() == Some("rerun") {
+        return;
+    }
     let Ok(Some(status)) = db_ex::get_workflow_breaker_status(pool, org_id, workflow_id).await
     else {
         return;
@@ -435,11 +443,8 @@ pub async fn maybe_trip_circuit_breaker(
         return;
     }
 
-    let workflow_knob = db_dw::get_run_execution(pool, run_id)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|r| r.input_json)
+    let workflow_knob = run
+        .input_json
         .and_then(|j| serde_json::from_str::<Value>(j.0.get()).ok())
         .and_then(|v| {
             v.get("workflow")?

@@ -1726,3 +1726,53 @@ async fn the_healing_sweep_scans_the_organizations_that_opted_in() {
     );
     assert_eq!(proposals(&other).await, []);
 }
+
+#[tokio::test]
+async fn a_failed_rerun_does_not_pause_the_workflow() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine(&pool);
+    let org_id = org("breaker");
+    set_org_config(&pool, &org_id, "runs.circuitBreakerThreshold", json!(2)).await;
+    let (url, _) = http_stub(404, "gone").await;
+    for (link, expected) in [(Some("rerun"), "active"), (None, "paused_circuit_breaker")] {
+        let node =
+            json!([{ "id": "read", "type": "http", "config": { "url": url, "method": "GET" } }]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        let workflow_id: String = sqlx::query_scalar(
+            "UPDATE runs SET parent_link_kind = $2 WHERE id = $1 RETURNING input_json #>> '{workflow,id}'",
+        )
+        .bind(&run_id)
+        .bind(link)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO workflows (id, org_id, name) VALUES ($1, $2, 'Breaker')")
+            .bind(&workflow_id)
+            .bind(&org_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The streak that paused it before an operator resumed it.
+        sqlx::query(
+            "INSERT INTO runs (id, org_id, workflow_version_id, status, created_at) \
+             SELECT gen_random_uuid()::text, $2, $1, 'failed', now() - interval '1 hour' FROM generate_series(1, 2)",
+        )
+        .bind(&workflow_id)
+        .bind(&org_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        run_until_settled(&engine, 5).await;
+        assert_eq!(step(&pool, &run_id, "read").await.0, "failed");
+        let status: String = sqlx::query_scalar("SELECT status FROM workflows WHERE id = $1")
+            .bind(&workflow_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, expected, "{link:?}");
+    }
+}
