@@ -1,6 +1,9 @@
 //! Panic reporting that never shows the payload, which can carry a secret.
 
+use std::io::Write;
+
 use tokio::task::JoinError;
+use tracing_subscriber::EnvFilter;
 
 const MESSAGE: &str = "thread panicked; its message is withheld";
 
@@ -15,9 +18,23 @@ pub fn install_hook() {
         if tracing::enabled!(tracing::Level::ERROR) {
             tracing::error!(location, thread, "{MESSAGE}");
         } else {
-            eprintln!("{MESSAGE} (location={location}, thread={thread})");
+            // `eprintln!` panics when stderr is gone, and a panic here aborts.
+            let line = format!("{MESSAGE} (location={location}, thread={thread})\n");
+            let _ = std::io::stderr().write_all(line.as_bytes());
         }
     }));
+}
+
+/// Starts the JSON logger. It stays silent when a write fails: its own report
+/// goes through `eprintln!`, which would panic inside the hook.
+pub fn init_logger() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .json()
+        .with_target(false)
+        .log_internal_errors(false)
+        .init();
 }
 
 /// Why a task ended early. `JoinError` itself prints the panic payload.

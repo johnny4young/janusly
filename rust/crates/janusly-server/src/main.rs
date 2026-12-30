@@ -25,7 +25,6 @@ use janusly_server::webdist::WebDist;
 use janusly_server::{AppState, DEFAULT_READINESS_TIMEOUT, ReadinessProbe, build_router};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
 const READINESS_PROBE_CLI_TIMEOUT: Duration = Duration::from_secs(3);
@@ -66,7 +65,7 @@ async fn main() {
             std::process::exit(code);
         }
         Some("migrate") => {
-            init_tracing();
+            janusly_server::panics::init_logger();
             let code = match run_migrate_cli().await {
                 Ok(()) => {
                     tracing::info!("migrations applied");
@@ -92,21 +91,12 @@ async fn main() {
         _ => {}
     }
 
-    init_tracing();
+    janusly_server::panics::init_logger();
 
     if let Err(err) = run_server().await {
         eprintln!("fatal: {err}");
         std::process::exit(1);
     }
-}
-
-fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .json()
-        .with_target(false)
-        .init();
 }
 
 async fn run_migrate_cli() -> Result<(), String> {
