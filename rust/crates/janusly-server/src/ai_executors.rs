@@ -2,7 +2,7 @@
 //! envelopes, PromptOps `promptRef` resolution, budget/rate admission, at-most-once write
 //! leases, and full event emission.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -13,8 +13,7 @@ use std::time::Duration;
 use chrono::Utc;
 use janusly_core::ai::{CallContext, GenerateTextInput, parse_json_value, redact_string};
 use janusly_core::dag_exec::{
-    ExecError, RouterPlan, execute_router_deterministic, redact_values,
-    render_template_with_redactions,
+    ExecError, RouterPlan, redact_values, render_template_with_redactions,
 };
 use janusly_core::workflow::{Node, Workflow};
 use janusly_core::workflow_validate::{parse_input_schema_value, validate_input_value};
@@ -30,6 +29,8 @@ use crate::ai_runtime::{
     MemoryCommitInput, MemoryRecallInput, gate_scoped_budget, memory_commit, memory_enabled,
     memory_recall, resolve_ai_config, resolve_prompt_template,
 };
+use crate::catalog_calls::{CatalogDb, CatalogSession};
+use crate::dag_engine::{report_unresolved_paths, route_candidates, second_pass};
 use crate::extended_tools::tool_call_write_side;
 use crate::ratelimit::RateLimitOptions;
 
@@ -1258,6 +1259,7 @@ pub async fn execute_multi_agent_node<'a>(
     claim: &ClaimedNodeRow,
     wf: &Workflow,
     config: &Map<String, Value>,
+    deferred_calls: &HashSet<String>,
     run_context: &Value,
     dry_run: bool,
     redacted_values: &[String],
@@ -1309,7 +1311,18 @@ pub async fn execute_multi_agent_node<'a>(
     if mode == "parallel" {
         let mut prepared = Vec::with_capacity(agents_raw.len());
         for (idx, raw) in agents_raw.iter().enumerate() {
-            let cfg = resolve_crew_agent_config(config, raw, idx, &shared_ctx, &results)?;
+            let cfg = resolve_crew_agent_config(config, raw, idx)?;
+            let cfg = bind_crew_agent(
+                pool,
+                claim,
+                wf,
+                deferred_calls,
+                cfg,
+                idx,
+                &shared_ctx,
+                &results,
+            )
+            .await?;
             prepared.push((idx, cfg));
         }
         let ctx_snapshot = Value::Object(shared_ctx.clone());
@@ -1395,7 +1408,18 @@ pub async fn execute_multi_agent_node<'a>(
         }
     } else {
         for (idx, raw) in agents_raw.iter().enumerate() {
-            let cfg = resolve_crew_agent_config(config, raw, idx, &shared_ctx, &results)?;
+            let cfg = resolve_crew_agent_config(config, raw, idx)?;
+            let cfg = bind_crew_agent(
+                pool,
+                claim,
+                wf,
+                deferred_calls,
+                cfg,
+                idx,
+                &shared_ctx,
+                &results,
+            )
+            .await?;
             let name = cfg
                 .get("name")
                 .and_then(Value::as_str)
@@ -1493,8 +1517,6 @@ fn resolve_crew_agent_config(
     node_config: &Map<String, Value>,
     raw: &Value,
     index: usize,
-    shared_ctx: &Map<String, Value>,
-    previous_agents: &[Value],
 ) -> Result<Map<String, Value>, ExecError> {
     let agent = raw.as_object().ok_or_else(|| {
         ExecError::plain(format!(
@@ -1524,43 +1546,56 @@ fn resolve_crew_agent_config(
     {
         merged.insert("timeoutMs".to_owned(), timeout.clone());
     }
-    let _ = merged
-        .get("goal")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            ExecError::plain(format!(
-                "multi_agent agent at index {index} requires a non-empty goal"
-            ))
-        })?;
-    let scope = json!({
-        "context": Value::Object(shared_ctx.clone()),
-        "previousAgents": previous_agents,
-    });
-    let rendered = render_template_with_redactions(
-        &Value::Object(merged),
-        &scope,
-        &[],
-        &mut |_| Ok(None),
-        &|_| None,
-    )
-    .map_err(ExecError::plain)?;
-    let mut rendered_map =
-        rendered.rendered.as_object().cloned().ok_or_else(|| {
-            ExecError::plain(format!("multi_agent agent at index {index} invalid"))
-        })?;
-    let resolved_goal = rendered_map
-        .get("goal")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    if resolved_goal.trim().is_empty() {
+    Ok(merged)
+}
+
+/// Binds what the crew has produced so far; the node's render covered the rest.
+#[allow(clippy::too_many_arguments)]
+async fn bind_crew_agent(
+    pool: &PgPool,
+    claim: &ClaimedNodeRow,
+    wf: &Workflow,
+    deferred_calls: &HashSet<String>,
+    agent: Map<String, Value>,
+    index: usize,
+    shared_ctx: &Map<String, Value>,
+    previous_agents: &[Value],
+) -> Result<Map<String, Value>, ExecError> {
+    let has_goal = |agent: &Map<String, Value>| {
+        let goal = agent.get("goal").and_then(Value::as_str);
+        goal.is_some_and(|text| !text.trim().is_empty())
+    };
+    if !has_goal(&agent) {
+        return Err(ExecError::plain(format!(
+            "multi_agent agent at index {index} requires a non-empty goal"
+        )));
+    }
+    let agent = Value::Object(agent);
+    let scope = json!({ "context": shared_ctx, "previousAgents": previous_agents });
+    let rendered = CatalogSession::new(CatalogDb::Pool(pool), &claim.org_id)
+        .run(|answers| {
+            let opts = second_pass(deferred_calls, &[&"agents", &index], answers);
+            render_template_with_redactions(&agent, &scope, &opts)
+        })
+        .await
+        .map_err(|e| ExecError::plain(e.to_string()))?
+        .map_err(ExecError::plain)?;
+    report_unresolved_paths(pool, claim, wf, &rendered.unresolved_paths).await?;
+    let Value::Object(mut agent) = rendered.rendered else {
+        return Err(ExecError::plain(format!(
+            "multi_agent agent at index {index} invalid"
+        )));
+    };
+    // A goal that is one reference keeps the native type of its value.
+    if let Some(goal) = agent.get_mut("goal").filter(|goal| !goal.is_string()) {
+        *goal = Value::String(goal.to_string());
+    }
+    if !has_goal(&agent) {
         return Err(ExecError::plain(format!(
             "multi_agent agent at index {index} resolved to an empty goal"
         )));
     }
-    rendered_map.insert("goal".to_owned(), json!(resolved_goal));
-    Ok(rendered_map)
+    Ok(agent)
 }
 
 fn aggregate_crew_results(results: &[Value], strategy: &str) -> Value {
@@ -1611,7 +1646,7 @@ pub async fn execute_router_llm_node(
     dry_run: bool,
     redacted_values: &[String],
 ) -> Result<RouterPlan, ExecError> {
-    let mut plan = execute_router_deterministic(wf, node, config, run_context, stats)?;
+    let mut plan = route_candidates(pool, claim, wf, node, config, run_context, stats).await?;
     if dry_run || plan.candidate_node_ids.len() <= 1 {
         return Ok(plan);
     }

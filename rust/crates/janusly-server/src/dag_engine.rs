@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -8,14 +8,17 @@ use http::Method;
 use janusly_core::ai::{redact_sensitive_keys, safe_persist_payload};
 use janusly_core::config::ReaperConfig;
 use janusly_core::dag_exec::{
-    ExecError, RouterPlan, WaitingSignal, deps_doomed, deps_satisfied, execute_approval_config,
+    ExecError, MAX_RECORDED_UNRESOLVED_PATHS, MIN_REDACTED_LENGTH, RenderOptions, RouterPlan,
+    SecondPass, WaitingSignal, deps_doomed, deps_satisfied, execute_approval_config,
     execute_human_form_config, execute_pure_builtin_tool, execute_router_deterministic,
-    execute_wait_until_config, format_millis_z, is_open_node_status, mask_persistence_only_refs,
+    execute_wait_until_config, format_millis_z, is_open_node_status,
     materialize_approval_waiting_metadata, node_failure_handled, parse_retry_policy, redact_values,
     render_template_with_redactions, resolve_join_sources, resolve_parallel_fork_branches,
     retry_delay_ms, should_retry, template_spans,
 };
-use janusly_core::grammar::{Scope, evaluate_expression, validate_stored_expression};
+use janusly_core::grammar::{
+    CatalogAnswers, Scope, evaluate_expression, validate_stored_expression,
+};
 use janusly_core::hookwire::env_ref_allowed;
 use janusly_core::orgconfig::{
     TOOL_APPROVAL_POLICY_KEY, get_definition, parse_tool_approval_policy, resolve_one,
@@ -54,7 +57,8 @@ use crate::ai_executors::{
     literal_multi_agent_http_requests,
 };
 use crate::alerts::{dispatch_alert, maybe_trip_circuit_breaker};
-use crate::exec_scope::{ExecScope, MIN_REDACTED_LENGTH};
+use crate::catalog_calls::{CatalogDb, CatalogSession, edge_allows_run, project_declared_outputs};
+use crate::exec_scope::ExecScope;
 use crate::extended_tools::{
     execute_extended_tool, http_method_write_side, is_extended_tool, is_write_side_tool,
     load_org_config_string, tool_call_write_side,
@@ -62,7 +66,9 @@ use crate::extended_tools::{
 use crate::integration_tools::{enforce_family_limit, execute_integration_tool};
 use crate::mcp_client::{McpToolCall, check_write_gate, execute_mcp_tool};
 use crate::outbound_http::{FetchOptions, fetch_http_target};
-use crate::routes::credentials::resolve_credential_secret_ref;
+use crate::routes::credentials::{
+    resolve_credential_secret_ref, resolve_credential_secret_ref_checked,
+};
 use crate::routes::org_catalog::{LookupError, lookup_coalesce};
 use crate::run_engine::{
     deliver_parent_notifications, flip_run_terminal_tx, resolve_workflow_rollout_assignment,
@@ -745,50 +751,29 @@ impl DagEngine {
             "context": Value::Object(run_context.clone()),
             "inputs": Value::Object(raw_config.clone()),
         });
-        let render_out = render_template_with_redactions(
-            &Value::Object(raw_config),
-            &bindings,
-            &deferred_roots,
-            &mut |name| Ok(secret_map.get(name).cloned()),
-            &|env_name| {
-                if env_ref_allowed(env_name) {
-                    std::env::var(env_name).ok()
-                } else {
-                    None
-                }
-            },
-        )
-        .map_err(ExecError::plain)?;
+        let raw_config = Value::Object(raw_config);
+        let lookup_env = |name: &str| {
+            env_ref_allowed(name)
+                .then(|| std::env::var(name).ok())
+                .flatten()
+        };
+        let mut catalog = CatalogSession::new(CatalogDb::Pool(&self.pool), &claim.org_id);
+        let render_out = catalog
+            .run(|answers| {
+                let opts = RenderOptions {
+                    deferred_roots: &deferred_roots,
+                    lookup_secret: Some(&|name| secret_map.get(name).cloned()),
+                    lookup_env: Some(&lookup_env),
+                    catalog: Some(answers),
+                    second_pass: None,
+                };
+                render_template_with_redactions(&raw_config, &bindings, &opts)
+            })
+            .await
+            .map_err(|e| ExecError::plain(e.to_string()))?
+            .map_err(ExecError::plain)?;
 
-        if !render_out.unresolved_paths.is_empty() {
-            let strict = wf.template_policy.eq_ignore_ascii_case("strict");
-            let policy_str = if strict { "strict" } else { "lenient" };
-            let ev = NewRunEventRow {
-                id: new_uuid_v7(),
-                run_id: claim.run_id.clone(),
-                org_id: claim.org_id.clone(),
-                node_id: Some(claim.node_id.clone()),
-                event_type: "template.unresolved_path".to_owned(),
-                payload: json!({
-                    "count": render_out.unresolved_paths.len(),
-                    "paths": render_out.unresolved_paths,
-                    "policy": policy_str,
-                    "truncated": false,
-                }),
-                created_at: event_now(),
-                actor: ENGINE_ACTOR_ID.to_owned(),
-            };
-            let _ = insert_single_event_best_effort(&self.pool, &ev).await;
-            if strict {
-                return Err(ExecError::coded(
-                    "UNRESOLVED_TEMPLATE_PATH",
-                    format!(
-                        "Unresolved template paths: {}",
-                        render_out.unresolved_paths.join(", ")
-                    ),
-                ));
-            }
-        }
+        report_unresolved_paths(&self.pool, claim, wf, &render_out.unresolved_paths).await?;
 
         let mut rendered_config = render_out.rendered.as_object().cloned().unwrap_or_default();
         let template_values = if let Some(expr) = condition_expr {
@@ -821,6 +806,7 @@ impl DagEngine {
                 dry_run,
                 replay_mode,
                 &redacted_values,
+                &render_out.deferred_calls,
                 scope,
             )
             .await;
@@ -874,6 +860,7 @@ impl DagEngine {
         dry_run: bool,
         replay_mode: &str,
         redacted_values: &[String],
+        deferred_calls: &HashSet<String>,
         scope: &ExecScope,
     ) -> Result<NodeOutcome, ExecError> {
         let policy = if matches!(
@@ -892,14 +879,9 @@ impl DagEngine {
                 let mapping = config.get("mapping").unwrap_or(&Value::Null);
                 let bindings =
                     json!({ "context": run_context, "inputs": Value::Object(config.clone()) });
-                let rendered = render_template_with_redactions(
-                    mapping,
-                    &bindings,
-                    &[],
-                    &mut |_| Ok(None),
-                    &|_| None,
-                )
-                .map_err(ExecError::plain)?;
+                let rendered =
+                    render_template_with_redactions(mapping, &bindings, &RenderOptions::default())
+                        .map_err(ExecError::plain)?;
                 Ok(NodeOutcome::Succeeded(rendered.rendered))
             }
             "condition" => {
@@ -907,13 +889,25 @@ impl DagEngine {
                     .get("expression")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ExecError::plain("condition expression must be a string"))?;
-                let scope = Scope {
-                    context: run_context.clone(),
-                    inputs: Value::Object(config.clone()),
-                    template_values: template_values.as_deref(),
-                    catalog_refused: None,
-                };
-                let matched = evaluate_expression(expr, &scope).map_err(ExecError::plain)?;
+                // Run data rendered into the text is parsed as part of the expression.
+                let catalog_refused = expr
+                    .contains("{{")
+                    .then(|| TEMPLATED_CONDITION_CATALOG.to_owned());
+                let mut catalog = CatalogSession::new(CatalogDb::Pool(&self.pool), &claim.org_id);
+                let matched = catalog
+                    .run(|answers| {
+                        let scope = Scope {
+                            context: run_context.clone(),
+                            inputs: Value::Object(config.clone()),
+                            template_values: template_values.as_deref(),
+                            catalog: Some(answers),
+                            catalog_refused: catalog_refused.clone(),
+                        };
+                        evaluate_expression(expr, &scope)
+                    })
+                    .await
+                    .map_err(|e| ExecError::plain(e.to_string()))?
+                    .map_err(ExecError::plain)?;
                 Ok(NodeOutcome::Succeeded(json!({ "result": matched })))
             }
             "parallel_fork" => {
@@ -1019,7 +1013,8 @@ impl DagEngine {
                     )
                     .await?
                 } else {
-                    execute_router_deterministic(wf, node, config, run_context, &stats)?
+                    route_candidates(&self.pool, claim, wf, node, config, run_context, &stats)
+                        .await?
                 };
                 Ok(NodeOutcome::Router(plan))
             }
@@ -1098,6 +1093,7 @@ impl DagEngine {
                     claim,
                     wf,
                     config,
+                    deferred_calls,
                     run_context,
                     dry_run,
                     redacted_values,
@@ -1147,7 +1143,9 @@ impl DagEngine {
                 let out = self
                     .execute_loop_node(
                         claim,
+                        wf,
                         config,
+                        deferred_calls,
                         run_context,
                         &policy,
                         dry_run,
@@ -1933,6 +1931,7 @@ impl DagEngine {
             }
             return match lookup_coalesce(&self.pool, &claim.org_id, type_slug, &keys, path).await {
                 Ok(res) => Ok(json!({
+                    "ok": true,
                     "found": res.found,
                     "type": res.type_slug,
                     "key": res.key,
@@ -1940,6 +1939,7 @@ impl DagEngine {
                     "path": res.path,
                     "hops": res.hops,
                     "cycleDetected": res.cycle_detected,
+                    "usedDefault": !res.found && input.contains_key("default"),
                     "entry": res.entry,
                     "value": if res.found {
                         res.value
@@ -2073,7 +2073,9 @@ impl DagEngine {
     async fn execute_loop_node(
         &self,
         claim: &ClaimedNodeRow,
+        wf: &Workflow,
         config: &Map<String, Value>,
+        deferred_calls: &HashSet<String>,
         run_context: &Value,
         policy: &HashSet<String>,
         dry_run: bool,
@@ -2118,6 +2120,7 @@ impl DagEngine {
             )));
         }
 
+        let mut catalog = CatalogSession::new(CatalogDb::Pool(&self.pool), &claim.org_id);
         match mode {
             "map" => {
                 let template = config
@@ -2125,7 +2128,13 @@ impl DagEngine {
                     .or_else(|| config.get("template"))
                     .cloned()
                     .unwrap_or_else(|| json!("{{item}}"));
+                let template_key = if config.contains_key("mapping") {
+                    "mapping"
+                } else {
+                    "template"
+                };
                 let mut results = Vec::with_capacity(items.len());
+                let mut unresolved = BTreeSet::new();
                 for (index, item) in items.iter().enumerate() {
                     let scope = json!({
                         "context": run_context,
@@ -2133,16 +2142,19 @@ impl DagEngine {
                         "item": item,
                         "index": index,
                     });
-                    let out = render_template_with_redactions(
-                        &template,
-                        &scope,
-                        &[],
-                        &mut |_| Ok(None),
-                        &|_| None,
-                    )
-                    .map_err(ExecError::plain)?;
+                    let out = catalog
+                        .run(|answers| {
+                            let opts = second_pass(deferred_calls, &[&template_key], answers);
+                            render_template_with_redactions(&template, &scope, &opts)
+                        })
+                        .await
+                        .map_err(|e| ExecError::plain(e.to_string()))?
+                        .map_err(ExecError::plain)?;
+                    unresolved.extend(out.unresolved_paths);
                     results.push(out.rendered);
                 }
+                let unresolved: Vec<String> = unresolved.into_iter().collect();
+                report_unresolved_paths(&self.pool, claim, wf, &unresolved).await?;
                 let count = results.len();
                 Ok(json!({ "results": results, "items": results, "count": count }))
             }
@@ -2157,13 +2169,22 @@ impl DagEngine {
                     let mut ctx_map = run_context.as_object().cloned().unwrap_or_default();
                     ctx_map.insert("item".to_owned(), item.clone());
                     ctx_map.insert("index".to_owned(), json!(index));
-                    let scope = Scope {
-                        context: Value::Object(ctx_map),
-                        inputs: json!({ "item": item, "index": index }),
-                        template_values: None,
-                        catalog_refused: None,
-                    };
-                    if evaluate_expression(expr, &scope).map_err(ExecError::plain)? {
+                    let ctx_val = Value::Object(ctx_map);
+                    let keep = catalog
+                        .run(|answers| {
+                            let scope = Scope {
+                                context: ctx_val.clone(),
+                                inputs: json!({ "item": item, "index": index }),
+                                template_values: None,
+                                catalog: Some(answers),
+                                catalog_refused: None,
+                            };
+                            evaluate_expression(expr, &scope)
+                        })
+                        .await
+                        .map_err(|e| ExecError::plain(e.to_string()))?
+                        .map_err(ExecError::plain)?;
+                    if keep {
                         results.push(item.clone());
                     }
                 }
@@ -2279,6 +2300,7 @@ impl DagEngine {
                 // Render every item up front so input-change detection runs before any dispatch.
                 type RenderedLoopItem = Result<(Map<String, Value>, String), ExecError>;
                 let mut rendered_inputs: Vec<RenderedLoopItem> = Vec::with_capacity(total);
+                let mut unresolved = BTreeSet::new();
                 for (index, item) in items.iter().enumerate() {
                     let idem_key = format!("{}:{}:{index}", claim.run_id, claim.node_id);
                     let scope = json!({
@@ -2288,14 +2310,16 @@ impl DagEngine {
                         "index": index,
                         "idempotencyKey": idem_key,
                     });
-                    match render_template_with_redactions(
-                        &raw_input,
-                        &scope,
-                        &[],
-                        &mut |_| Ok(None),
-                        &|_| None,
-                    ) {
+                    let rendered = catalog
+                        .run(|answers| {
+                            let opts = second_pass(deferred_calls, &[&"input"], answers);
+                            render_template_with_redactions(&raw_input, &scope, &opts)
+                        })
+                        .await
+                        .map_err(|e| ExecError::plain(e.to_string()))?;
+                    match rendered {
                         Ok(rendered) => {
+                            unresolved.extend(rendered.unresolved_paths);
                             let tool_input =
                                 rendered.rendered.as_object().cloned().unwrap_or_default();
                             let hashed =
@@ -2307,6 +2331,9 @@ impl DagEngine {
                         Err(e) => rendered_inputs.push(Err(ExecError::plain(e))),
                     }
                 }
+
+                let unresolved: Vec<String> = unresolved.into_iter().collect();
+                report_unresolved_paths(&self.pool, claim, wf, &unresolved).await?;
 
                 let loop_write_side = !dry_run
                     && if rendered_inputs.is_empty() {
@@ -2925,42 +2952,42 @@ impl DagEngine {
         5
     }
 
+    /// Keyed by uppercase name. A name with no single usable credential is left
+    /// out, and the render reports it as missing.
     async fn preload_template_secrets(
         &self,
         org_id: &str,
         value: &Value,
     ) -> Result<HashMap<String, String>, ExecError> {
+        const UNAVAILABLE: &str = "secret store unavailable";
         let mut names = HashSet::new();
         collect_secret_names(value, &mut names);
         let mut out = HashMap::new();
-        for name in names {
-            let row = db_ti::get_webhook_credential_by_name_and_kind(
-                &self.pool,
-                org_id,
-                "template_secret",
-                &name,
-            )
-            .await
-            .map_err(|_| ExecError::plain(format!("Failed to load secret: {name}")))?;
-            let Some(row) = row else {
+        // Reserved platform names read as unset, as they do for variables.
+        for name in names.into_iter().filter(|n| !n.starts_with("JANUSLY_")) {
+            let rows = db_ti::list_template_secret_credentials(&self.pool, org_id, &name)
+                .await
+                .map_err(|_| ExecError::plain(UNAVAILABLE))?;
+            let [row] = rows.as_slice() else {
                 continue;
             };
             if row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
-                return Err(ExecError::plain(format!(
-                    "Secret credential expired: {name}"
-                )));
-            }
-            let Some(state) = self.state.as_ref() else {
                 continue;
-            };
-            if let Some(secret) = resolve_credential_secret_ref(
+            }
+            let state = self
+                .state
+                .as_ref()
+                .ok_or_else(|| ExecError::plain(UNAVAILABLE))?;
+            let secret = resolve_credential_secret_ref_checked(
                 &self.pool,
                 state.master_keys.as_ref(),
                 org_id,
                 &row.secret_ref,
             )
             .await
-            {
+            .map_err(|_| ExecError::plain(UNAVAILABLE))?;
+            // A shorter value could not be scrubbed from outputs.
+            if let Some(secret) = secret.filter(|s| s.len() >= MIN_REDACTED_LENGTH) {
                 out.insert(name, secret);
             }
         }
@@ -4103,7 +4130,12 @@ impl DagEngine {
                 let allowed = if doomed {
                     false
                 } else {
-                    match edge_allows_run(wf, &node.id, run_context.as_ref()) {
+                    let ctx_val = Value::Object(run_context.clone().unwrap_or_default());
+                    let mut catalog = CatalogSession::new(CatalogDb::Tx(tx), org_id);
+                    match edge_allows_run(&mut catalog, wf, &node.id, &ctx_val)
+                        .await
+                        .map_err(|e| PersistError::opaque(&e.to_string()))?
+                    {
                         Ok(a) => a,
                         Err(invalid_msg) => {
                             flip_run_terminal_tx(
@@ -4235,7 +4267,12 @@ impl DagEngine {
                 && !outputs_spec.is_empty()
             {
                 let ctx_val = Value::Object(run_context.unwrap_or_default());
-                Some(project_declared_outputs(outputs_spec, &ctx_val, run_input))
+                let mut catalog = CatalogSession::new(CatalogDb::Tx(tx), org_id);
+                Some(
+                    project_declared_outputs(&mut catalog, outputs_spec, &ctx_val, run_input)
+                        .await
+                        .map_err(|e| PersistError::opaque(&e.to_string()))?,
+                )
             } else {
                 None
             };
@@ -5085,71 +5122,77 @@ fn run_context_from_rows(rows: &[RunNodeContextRow]) -> Map<String, Value> {
     ctx
 }
 
-fn edge_allows_run(
-    wf: &Workflow,
-    node_id: &str,
-    run_context: Option<&Map<String, Value>>,
-) -> Result<bool, String> {
-    let mut incoming = 0usize;
-    let mut invalid: Option<String> = None;
-    let ctx_val = run_context
-        .map(|m| Value::Object(m.clone()))
-        .unwrap_or_else(|| json!({}));
-    for edge in &wf.edges {
-        if edge.to != node_id {
-            continue;
-        }
-        incoming += 1;
-        if edge.condition.is_empty() {
-            return Ok(true);
-        }
-        let check = validate_stored_expression(&edge.condition);
-        if check.syntax_error() {
-            if invalid.is_none() {
-                invalid = Some(check.message);
-            }
-            continue;
-        }
-        let scope = Scope {
-            context: ctx_val.clone(),
-            inputs: json!({}),
-            template_values: None,
-            catalog_refused: None,
-        };
-        if evaluate_expression(&edge.condition, &scope).unwrap_or(false) {
-            return Ok(true);
-        }
+const TEMPLATED_CONDITION_CATALOG: &str =
+    "catalog() cannot run in a condition that contains {{...}}; pass the path directly";
+
+/// Options for a value of the config that the first render already covered.
+pub(crate) fn second_pass<'a>(
+    deferred_calls: &'a HashSet<String>,
+    path: &[&dyn std::fmt::Debug],
+    answers: &'a CatalogAnswers,
+) -> RenderOptions<'a> {
+    RenderOptions {
+        catalog: Some(answers),
+        second_pass: Some(SecondPass {
+            deferred_calls,
+            path: path.iter().map(|part| format!("/{part:?}")).collect(),
+        }),
+        ..RenderOptions::default()
     }
-    if incoming == 0 {
-        return Ok(true);
-    }
-    if let Some(msg) = invalid {
-        return Err(msg);
-    }
-    Ok(false)
 }
 
-fn project_declared_outputs(
-    spec: &BTreeMap<String, String>,
-    run_context: &Value,
-    run_input: &Value,
-) -> Value {
-    let scope = json!({ "context": run_context, "inputs": run_input });
-    let mut out = Map::new();
-    for (k, tmpl) in spec {
-        let masked = mask_persistence_only_refs(tmpl);
-        let val = render_template_with_redactions(
-            &Value::String(masked),
-            &scope,
-            &[],
-            &mut |_| Ok(None),
-            &|_| None,
-        )
-        .map(|r| r.rendered)
-        .unwrap_or_else(|_| Value::String(String::new()));
-        out.insert(k.clone(), val);
+/// Records the paths that did not resolve; the strict policy fails the node.
+pub(crate) async fn report_unresolved_paths(
+    pool: &PgPool,
+    claim: &ClaimedNodeRow,
+    wf: &Workflow,
+    paths: &[String],
+) -> Result<(), ExecError> {
+    if paths.is_empty() {
+        return Ok(());
     }
-    Value::Object(out)
+    let strict = wf.template_policy.eq_ignore_ascii_case("strict");
+    let recorded = &paths[..paths.len().min(MAX_RECORDED_UNRESOLVED_PATHS)];
+    let event = NewRunEventRow {
+        id: new_uuid_v7(),
+        run_id: claim.run_id.clone(),
+        org_id: claim.org_id.clone(),
+        node_id: Some(claim.node_id.clone()),
+        event_type: "template.unresolved_path".to_owned(),
+        payload: json!({
+            "count": paths.len(),
+            "paths": recorded,
+            "policy": if strict { "strict" } else { "lenient" },
+            "truncated": paths.len() > recorded.len(),
+        }),
+        created_at: event_now(),
+        actor: ENGINE_ACTOR_ID.to_owned(),
+    };
+    let _ = insert_single_event_best_effort(pool, &event).await;
+    if strict {
+        return Err(ExecError::coded(
+            "UNRESOLVED_TEMPLATE_PATH",
+            format!("Unresolved template paths: {}", recorded.join(", ")),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn route_candidates(
+    pool: &PgPool,
+    claim: &ClaimedNodeRow,
+    wf: &Workflow,
+    node: &Node,
+    config: &Map<String, Value>,
+    run_context: &Value,
+    stats: &HashMap<String, f64>,
+) -> Result<RouterPlan, ExecError> {
+    CatalogSession::new(CatalogDb::Pool(pool), &claim.org_id)
+        .run(|answers| {
+            execute_router_deterministic(wf, node, config, run_context, stats, Some(answers))
+        })
+        .await
+        .map_err(|e| ExecError::plain(e.to_string()))?
 }
 
 fn append_status_checked(
@@ -5232,7 +5275,7 @@ fn collect_secret_names(value: &Value, names: &mut HashSet<String>) {
                 if let Some(name) = inner.strip_prefix("secret.")
                     && !name.is_empty()
                 {
-                    names.insert(name.to_owned());
+                    names.insert(name.to_uppercase());
                 }
             }
         }

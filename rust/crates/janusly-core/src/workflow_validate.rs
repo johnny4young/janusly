@@ -2355,6 +2355,7 @@ pub fn evaluate_semantic_outcome_fixtures(
             context: Value::Object(ctx_map),
             inputs: Value::Object(Map::new()),
             template_values: None,
+            catalog: None,
             catalog_refused: None,
         };
 

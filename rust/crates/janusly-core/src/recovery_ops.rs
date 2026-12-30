@@ -328,6 +328,7 @@ fn evaluate_semantic_outcome(
         context: Value::Object(ctx_map),
         inputs: Value::Object(Map::new()),
         template_values: None,
+        catalog: None,
         catalog_refused: None,
     };
 

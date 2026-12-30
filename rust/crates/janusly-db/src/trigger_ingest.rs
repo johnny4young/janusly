@@ -83,6 +83,23 @@ pub async fn get_webhook_credential_by_name_and_kind(
     .await
 }
 
+/// Two rows mean that the name is ambiguous.
+pub async fn list_template_secret_credentials(
+    pool: &PgPool,
+    org_id: &str,
+    upper_name: &str,
+) -> Result<Vec<WebhookCredentialRow>, sqlx::Error> {
+    sqlx::query_as::<_, WebhookCredentialRow>(
+        "SELECT id, secret_ref, expires_at FROM credentials \
+         WHERE org_id = $1 AND kind = 'template_secret' AND upper(name) = $2 \
+         ORDER BY id LIMIT 2",
+    )
+    .bind(org_id)
+    .bind(upper_name)
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn get_workflow_version_with_workflow_id(
     pool: &PgPool,
     version_id: &str,

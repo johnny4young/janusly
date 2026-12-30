@@ -6,9 +6,6 @@ use janusly_core::ai::{
     CallContext, GenerateTextInput, parse_json_value_bounded, safe_persist_payload,
 };
 use janusly_core::config::is_production;
-use janusly_core::grammar::{
-    Scope, evaluate_expression, project_workflow_outputs, validate_stored_expression,
-};
 use janusly_core::orgconfig::{
     APPROVALS_REQUIRE_SECOND_PERSON_KEY, get_definition, resolve_one, scrub_secret_shapes,
 };
@@ -47,6 +44,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::ai_runtime::{gate_budget, resolve_ai_config};
 use crate::auth::AuthContext;
+use crate::catalog_calls::{CatalogDb, CatalogSession, edge_allows_run, project_declared_outputs};
 use crate::ratelimit::RateLimitOptions;
 use crate::routes::workflow_health::evaluate_workflow_readiness;
 
@@ -1719,41 +1717,6 @@ pub(crate) fn run_context_from_rows(rows: &[RunNodeRow]) -> Map<String, Value> {
     ctx
 }
 
-fn edge_allows_run(wf: &Workflow, node_id: &str, run_context: &Value) -> Result<bool, String> {
-    let mut incoming = 0usize;
-    let mut first_invalid: Option<String> = None;
-    let scope = Scope {
-        context: run_context.clone(),
-        inputs: json!({}),
-        template_values: None,
-        catalog_refused: None,
-    };
-    for edge in &wf.edges {
-        if edge.to != node_id {
-            continue;
-        }
-        incoming += 1;
-        let cond = edge.condition.as_str();
-        if cond.is_empty() {
-            return Ok(true);
-        }
-        let check = validate_stored_expression(cond);
-        if check.syntax_error() {
-            if first_invalid.is_none() {
-                first_invalid = Some(check.message);
-            }
-            continue;
-        }
-        if let Ok(true) = evaluate_expression(cond, &scope) {
-            return Ok(true);
-        }
-    }
-    if let Some(msg) = first_invalid {
-        return Err(msg);
-    }
-    Ok(incoming == 0)
-}
-
 pub(crate) async fn schedule_downstream_tx(
     tx: &mut PgConnection,
     events: &mut Vec<NewRunEventRow>,
@@ -1835,7 +1798,11 @@ pub(crate) async fn schedule_downstream_tx(
                     .as_ref()
                     .map(|m| Value::Object(m.clone()))
                     .unwrap_or_else(|| json!({}));
-                match edge_allows_run(wf, &node.id, &ctx_val) {
+                let mut catalog = CatalogSession::new(CatalogDb::Tx(tx), &header.org_id);
+                let allows = edge_allows_run(&mut catalog, wf, &node.id, &ctx_val)
+                    .await
+                    .map_err(|_| "catalog lookup failed")?;
+                match allows {
                     Ok(ok) => ok,
                     Err(invalid_msg) => {
                         flip_run_terminal_tx(
@@ -1967,13 +1934,18 @@ pub(crate) async fn schedule_downstream_tx(
     }
 
     if total > 0 && !any_open {
-        let output_json = wf.outputs.as_ref().filter(|o| !o.is_empty()).map(|spec| {
-            let ctx_val = run_ctx_map
-                .as_ref()
-                .map(|m| Value::Object(m.clone()))
-                .unwrap_or_else(|| json!({}));
-            project_workflow_outputs(spec, &ctx_val, &run_input_val)
-        });
+        let output_json = match wf.outputs.as_ref().filter(|o| !o.is_empty()) {
+            Some(spec) => {
+                let ctx_val = Value::Object(run_ctx_map.unwrap_or_default());
+                let mut catalog = CatalogSession::new(CatalogDb::Tx(tx), &header.org_id);
+                Some(
+                    project_declared_outputs(&mut catalog, spec, &ctx_val, &run_input_val)
+                        .await
+                        .map_err(|_| "catalog lookup failed")?,
+                )
+            }
+            None => None,
+        };
         let mut payload = json!({ "nodes": total });
         if handled_failures > 0
             && let Some(obj) = payload.as_object_mut()

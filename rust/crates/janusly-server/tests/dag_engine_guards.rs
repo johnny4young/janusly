@@ -1302,3 +1302,185 @@ async fn tools_stop_at_the_limits_of_the_organization() {
     assert_eq!(last["code"], json!("HTTP_AUTH_RATE_LIMITED"), "{last}");
     assert_eq!(last["details"]["bucket"], json!("http.auth.api"), "{last}");
 }
+
+async fn seed_catalog(pool: &PgPool, org_id: &str) {
+    sqlx::query("INSERT INTO catalog_types (id, org_id, slug, name) VALUES ($1 || '-t', $1, 'service', 'Service')")
+        .bind(org_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    for (key, tier) in [("billing", 1), ("7", 2)] {
+        sqlx::query("INSERT INTO catalog_entries (id, org_id, type_id, external_key, name, attributes_json) VALUES ($1 || $2, $1, $1 || '-t', $2, $2, jsonb_build_object('tier', $3::int, 'owner', 'ana'))")
+            .bind(org_id)
+            .bind(key)
+            .bind(tier)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn catalog_calls_read_the_catalog_of_the_organization() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("catalog");
+    seed_catalog(&pool, &org_id).await;
+    let tier = "catalog('service', 'billing').tier";
+    let nodes = json!([
+        { "id": "data", "type": "transform", "config": { "mapping": {
+            "id": 7, "text": "{{coalesce(catalog('service', 'billing').owner, 'x')}}"
+        } } },
+        { "id": "check", "type": "condition", "config": { "expression": format!("{tier} == 1") } },
+        { "id": "text", "type": "transform", "config": { "mapping": {
+            "native": "{{catalog('service', context.data.output.id, 'tier')}}",
+            "mixed": format!("tier {{{{{tier}}}}}!"),
+            "fallback": "{{coalesce(catalog('service', 'nope').tier, context.none, 'standard')}}",
+            "missing": "[{{catalog('service', 'nope')}}]"
+        } } },
+        { "id": "each", "type": "loop", "config": {
+            "items": ["billing", "7", "{{catalog('service', 'billing').owner}}"],
+            "mapping": "{{catalog('service', item).tier}}"
+        } },
+        { "id": "inert", "type": "loop", "config": {
+            "items": ["billing"], "mapping": "<{{context.input.text}}>"
+        } },
+        { "id": "taken", "type": "noop", "config": {} },
+        { "id": "skipped", "type": "noop", "config": {} }
+    ]);
+    let edges = json!([
+        { "from": "data", "to": "check" }, { "from": "data", "to": "text" },
+        { "from": "data", "to": "each" },
+        { "from": "check", "to": "taken", "condition": format!("{tier} < 2") },
+        { "from": "check", "to": "skipped", "condition": format!("{tier} > 1") }
+    ]);
+    let run_id = start(&pool, &org_id, nodes, edges, "").await;
+    sqlx::query("UPDATE runs SET input_json = jsonb_set(jsonb_set(input_json, '{workflow,outputs}', $2), '{input}', $3) WHERE id = $1")
+        .bind(&run_id)
+        .bind(json!({ "tier": "{{catalog('service', 'billing').tier}}" }))
+    .bind(json!({ "text": "{{catalog('service', 'billing').tier}}" }))
+        .execute(&pool)
+        .await
+        .unwrap();
+    run_until_settled(&engine, 12).await;
+
+    let output = async |node: &str| step(&pool, &run_id, node).await.1["output"].clone();
+    assert_eq!(output("data").await["text"], json!("ana"));
+    assert_eq!(output("check").await, json!({ "result": true }));
+    assert_eq!(
+        output("text").await,
+        json!({ "native": 2, "mixed": "tier 1!", "fallback": "standard", "missing": "[]" })
+    );
+    assert_eq!(output("each").await["results"], json!([1, 2, ""]));
+    // A call that arrived in run data is not run.
+    assert_eq!(output("inert").await["results"], json!(["<>"]));
+    assert_eq!(step(&pool, &run_id, "taken").await.0, "succeeded");
+    assert_eq!(step(&pool, &run_id, "skipped").await.0, "skipped");
+    let outputs: Value = sqlx::query_scalar("SELECT output_json FROM runs WHERE id = $1")
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(outputs, json!({ "tier": 1 }));
+
+    let foreign = start(
+        &pool,
+        &org("other"),
+        json!([{ "id": "t", "type": "transform", "config": { "mapping": format!("{{{{{tier}}}}}") } }]),
+        json!([]),
+        "",
+    )
+    .await;
+    run_until_settled(&engine, 3).await;
+    assert_eq!(step(&pool, &foreign, "t").await.1["output"], json!(""));
+}
+
+#[tokio::test]
+async fn a_catalog_outage_is_not_an_answer() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("catalog-outage");
+    seed_catalog(&pool, &org_id).await;
+    let call = "catalog('service', 'billing').tier == 1";
+    let check = json!([{ "id": "check", "type": "condition", "config": { "expression": call } }]);
+    let failing = start(&pool, &org_id, check, json!([]), "").await;
+    let branch = json!([
+        { "id": "a", "type": "noop", "config": {} },
+        { "id": "b", "type": "noop", "config": {} }
+    ]);
+    let edges = json!([{ "from": "a", "to": "b", "condition": call }]);
+    let branching = start(&pool, &org_id, branch, edges, "").await;
+
+    let rename = async |from: &str, to: &str| {
+        sqlx::query(&format!("ALTER TABLE {from} RENAME TO {to}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    rename("catalog_entries", "catalog_entries_away").await;
+    let restore = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        rename("catalog_entries_away", "catalog_entries").await;
+    };
+    tokio::join!(run_until_settled(&engine, 3), restore);
+    run_until_settled(&engine, 3).await;
+
+    let (status, _, error) = step(&pool, &failing, "check").await;
+    assert_eq!(status, "failed");
+    assert!(
+        error.to_string().contains("catalog lookup failed"),
+        "{error}"
+    );
+    assert_eq!(step(&pool, &branching, "b").await.0, "succeeded");
+}
+
+#[tokio::test]
+async fn template_secrets_and_variables_resolve_as_documented() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine_with_state(&pool);
+    let org_id = org("names");
+    seed_credential(&pool, &org_id, "Api_Key", "template_secret", "value-1234").await;
+    for name in ["twice", "TWICE"] {
+        seed_credential(&pool, &org_id, name, "template_secret", "value-5678").await;
+    }
+    seed_credential(&pool, &org_id, "short", "template_secret", "abc").await;
+    let node = |mapping: &str| json!([{ "id": "t", "type": "transform", "config": { "mapping": mapping } }]);
+
+    let run_id = start(
+        &pool,
+        &org_id,
+        node("[{{secret.api_key}}|{{env.JANUSLY_PR_UNSET}}|{{env.not_there}}]"),
+        json!([]),
+        "",
+    )
+    .await;
+    run_until_settled(&engine, 3).await;
+    let (_, state, error) = step(&pool, &run_id, "t").await;
+    assert_eq!(state["output"], json!("[[redacted]||]"), "{error}");
+    let paths: Value = sqlx::query_scalar(
+        "SELECT payload -> 'paths' FROM run_events WHERE run_id = $1 AND type = 'template.unresolved_path'",
+    )
+    .bind(&run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(paths, json!(["env.*"]));
+
+    for name in ["twice", "short", "absent"] {
+        let mapping = format!("{{{{secret.{name}}}}}");
+        let run_id = start(&pool, &org_id, node(&mapping), json!([]), "").await;
+        run_until_settled(&engine, 3).await;
+        let (_, _, error) = step(&pool, &run_id, "t").await;
+        let expected = format!("Missing secret: {}", name.to_uppercase());
+        assert!(error.to_string().contains(&expected), "{error}");
+    }
+}

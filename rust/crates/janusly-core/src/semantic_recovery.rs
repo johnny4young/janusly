@@ -299,6 +299,7 @@ pub fn evaluate_semantic_outcome(
         context: Value::Object(overlay),
         inputs: json!({}),
         template_values: None,
+        catalog: None,
         catalog_refused: None,
     };
 

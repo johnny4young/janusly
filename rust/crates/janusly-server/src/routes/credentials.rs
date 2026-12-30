@@ -1135,7 +1135,7 @@ pub(crate) async fn resolve_credential_secret_ref_checked(
 ) -> Result<Option<String>, &'static str> {
     if let Some(id) = parse_credential_secret_ref(secret_ref) {
         let Some(ring) = master_keys else {
-            return Ok(None);
+            return Err("key_unavailable");
         };
         let row = db_cred::get_credential_secret_version(pool, id, org_id)
             .await
@@ -1155,11 +1155,8 @@ pub(crate) async fn resolve_credential_secret_ref_checked(
             wrap_nonce: &row.wrap_nonce,
             wrap_tag: &row.wrap_tag,
         };
-        return Ok(ring
-            .open(&env)
-            .ok()
-            .filter(|val| !val.is_empty())
-            .map(|z| z.to_string()));
+        let value = ring.open(&env).map_err(|_| "decrypt_failed")?;
+        return Ok((!value.is_empty()).then(|| value.to_string()));
     }
     if secret_ref.starts_with(janusly_core::secretstore::SECRET_REF_PREFIX) {
         return Ok(None);

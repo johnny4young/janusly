@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use sqlx::types::Json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct CatalogTypeRow {
@@ -183,7 +183,7 @@ pub async fn list_catalog_entries_by_type(
 }
 
 pub async fn get_catalog_entry_by_key(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     org_id: &str,
     slug: &str,
     external_key: &str,
@@ -198,7 +198,7 @@ pub async fn get_catalog_entry_by_key(
     .bind(org_id)
     .bind(slug)
     .bind(external_key)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
 }
 
@@ -388,7 +388,7 @@ pub async fn list_catalog_links_from_entries(
 }
 
 pub async fn list_catalog_links_by_relation(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     org_id: &str,
     from_entry_id: &str,
     relation: &str,
@@ -406,6 +406,6 @@ pub async fn list_catalog_links_by_relation(
     .bind(org_id)
     .bind(from_entry_id)
     .bind(relation)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await
 }

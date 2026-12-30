@@ -1,4 +1,5 @@
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -162,6 +163,20 @@ impl ExprValue {
             Value::String(s) => Self::String(s.clone()),
             Value::Array(arr) => Self::Array(arr.iter().map(Self::from_json).collect()),
             Value::Object(map) => Self::Object(map.clone()),
+        }
+    }
+
+    /// `None` for what JSON cannot hold.
+    fn into_json(self) -> Option<Value> {
+        match self {
+            Self::Undefined => None,
+            Self::Null => Some(Value::Null),
+            Self::Bool(b) => Some(Value::Bool(b)),
+            Self::Number(n) if n == n.trunc() && n.abs() < 9e15 => Some(Value::from(n as i64)),
+            Self::Number(n) => serde_json::Number::from_f64(n).map(Value::Number),
+            Self::String(s) => Some(Value::String(s)),
+            Self::Array(items) => items.into_iter().map(Self::into_json).collect(),
+            Self::Object(map) => Some(Value::Object(map)),
         }
     }
 
@@ -352,10 +367,53 @@ impl LiteralMode {
     }
 }
 
+/// The entry type, key and path of one `catalog()` call.
+pub type CatalogRef = (String, String, String);
+
+/// Catalog answers fetched so far. Evaluation is synchronous, so a call whose
+/// answer is not here fails and leaves it in `missing`: the caller fetches it
+/// and evaluates again. One set of answers is one snapshot of the catalog.
+#[derive(Default)]
+pub struct CatalogAnswers {
+    known: HashMap<CatalogRef, Result<Option<Value>, String>>,
+    missing: Mutex<Option<CatalogRef>>,
+}
+
+impl CatalogAnswers {
+    pub fn insert(&mut self, call: CatalogRef, answer: Result<Option<Value>, String>) {
+        self.known.insert(call, answer);
+    }
+
+    pub fn take_missing(&self) -> Option<CatalogRef> {
+        self.missing.lock().ok()?.take()
+    }
+
+    fn lookup(&self, call: CatalogRef) -> Result<Option<Value>, String> {
+        if let Some(answer) = self.known.get(&call) {
+            return answer.clone();
+        }
+        if let Ok(mut missing) = self.missing.lock() {
+            *missing = Some(call);
+        }
+        Err("catalog lookup pending".to_owned())
+    }
+}
+
+/// An external key from run data, where an id such as 123 is a JSON number.
+fn catalog_key(value: &ExprValue) -> Option<String> {
+    match value {
+        ExprValue::String(s) if !s.is_empty() => Some(s.clone()),
+        ExprValue::Number(n) if n.is_finite() => Some(js_string_num(*n)),
+        _ => None,
+    }
+}
+
 pub struct Scope<'a> {
     pub context: Value,
     pub inputs: Value,
     pub template_values: Option<&'a [Value]>,
+    /// Without it every `catalog()` call reads as not found.
+    pub catalog: Option<&'a CatalogAnswers>,
     pub catalog_refused: Option<String>,
 }
 
@@ -365,6 +423,7 @@ impl Default for Scope<'_> {
             context: Value::Object(Map::new()),
             inputs: Value::Object(Map::new()),
             template_values: None,
+            catalog: None,
             catalog_refused: None,
         }
     }
@@ -1157,9 +1216,18 @@ fn eval_expression_call(
                     .map_err(ExprError::new)?;
                 return Ok(ExprValue::Undefined);
             }
-            // Runtime catalog lookup is injected by the execution engine;
-            // validation and fixture replay have no catalog backend.
-            Ok(ExprValue::Null)
+            let (ExprValue::String(slug), Some(key), ExprValue::String(path)) =
+                (type_val, catalog_key(&key_val), path_val)
+            else {
+                return Ok(ExprValue::Null);
+            };
+            match ctx.scope.catalog {
+                Some(catalog) if !slug.is_empty() => {
+                    let found = catalog.lookup((slug, key, path)).map_err(ExprError::new)?;
+                    Ok(found.map_or(ExprValue::Null, |value| ExprValue::from_json(&value)))
+                }
+                _ => Ok(ExprValue::Null),
+            }
         }
         "coalesce" => {
             if validate_only {
@@ -1186,7 +1254,12 @@ fn eval_expression_call(
 
 const ERR_CALL_READS_SECRET: &str = "catalog() and coalesce() arguments cannot read env.* or secret.*; use {{env.NAME}} or {{secret.NAME}} on its own";
 
-fn inspect_template_call(expr: &str, depth: usize) -> Result<(), String> {
+/// Checks a call without running it and says whether it reads a deferred root.
+fn inspect_template_call(
+    expr: &str,
+    deferred_roots: &[&str],
+    depth: usize,
+) -> Result<bool, String> {
     if depth > MAX_CALL_DEPTH {
         return Err(format!(
             "Expression call nesting exceeds maximum depth {MAX_CALL_DEPTH}"
@@ -1194,8 +1267,11 @@ fn inspect_template_call(expr: &str, depth: usize) -> Result<(), String> {
     }
     let call = parse_call(expr).map_err(|e| e.message)?;
     let mut static_args = Vec::with_capacity(call.args.len().max(3));
+    let mut deferred = false;
     for &arg in &call.args {
-        static_args.push(inspect_template_arg(arg, depth + 1)?);
+        let (arg_deferred, value) = inspect_template_arg(arg, deferred_roots, depth + 1)?;
+        deferred |= arg_deferred;
+        static_args.push(value);
     }
     if call.name == "catalog" {
         if static_args.len() == 2 {
@@ -1203,30 +1279,37 @@ fn inspect_template_call(expr: &str, depth: usize) -> Result<(), String> {
         }
         validate_catalog_static_args(&static_args[0], &static_args[1], &static_args[2])?;
     }
-    Ok(())
+    Ok(deferred)
 }
 
-fn inspect_template_arg(token: &str, depth: usize) -> Result<ExprValue, String> {
+fn inspect_template_arg(
+    token: &str,
+    deferred_roots: &[&str],
+    depth: usize,
+) -> Result<(bool, ExprValue), String> {
     let trimmed = strip_outer_parens(token.trim());
     match trimmed {
-        "true" => return Ok(ExprValue::Bool(true)),
-        "false" => return Ok(ExprValue::Bool(false)),
-        "null" => return Ok(ExprValue::Null),
+        "true" => return Ok((false, ExprValue::Bool(true))),
+        "false" => return Ok((false, ExprValue::Bool(false))),
+        "null" => return Ok((false, ExprValue::Null)),
         _ => {}
     }
     if trimmed.starts_with('[') && trimmed.ends_with(']') {
         let items = parse_primitive_array(trimmed, is_quoted).map_err(|e| e.message)?;
-        return Ok(ExprValue::Array(items));
+        return Ok((false, ExprValue::Array(items)));
     }
     if NUMBER_LITERAL_PATTERN.is_match(trimmed) {
-        return Ok(ExprValue::Number(js_number(trimmed)));
+        return Ok((false, ExprValue::Number(js_number(trimmed))));
     }
     if is_quoted(trimmed) {
-        return Ok(ExprValue::String(trimmed[1..trimmed.len() - 1].to_owned()));
+        return Ok((
+            false,
+            ExprValue::String(trimmed[1..trimmed.len() - 1].to_owned()),
+        ));
     }
     if has_grammar_call_prefix(trimmed) {
-        inspect_template_call(trimmed, depth)?;
-        return Ok(ExprValue::Undefined);
+        let deferred = inspect_template_call(trimmed, deferred_roots, depth)?;
+        return Ok((deferred, ExprValue::Undefined));
     }
     let normalized = PATH_INDEX_PATTERN.replace_all(trimmed, ".$1");
     let root = normalized.split('.').next().unwrap_or("");
@@ -1239,7 +1322,7 @@ fn inspect_template_arg(token: &str, depth: usize) -> Result<ExprValue, String> 
     if normalized.split('.').any(is_prototype_key) {
         return Err(format!("Unsupported expression token: {trimmed}"));
     }
-    Ok(ExprValue::Undefined)
+    Ok((deferred_roots.contains(&root), ExprValue::Undefined))
 }
 
 pub fn validate_template_calls(value: &Value) -> Result<(), String> {
@@ -1258,7 +1341,7 @@ pub fn validate_template_calls(value: &Value) -> Result<(), String> {
                     );
                 }
                 let inner = caps.get(1).map(|c| c.as_str().trim()).unwrap_or("");
-                inspect_template_call(inner, 0)?;
+                inspect_template_call(inner, &[], 0)?;
             }
             Ok(())
         }
@@ -1276,6 +1359,85 @@ pub fn validate_template_calls(value: &Value) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+/* --------------------- Template Call Evaluation --------------------------- */
+
+pub(crate) enum TemplateCall {
+    /// Reads a root that a later pass binds.
+    Deferred,
+    Unresolved,
+    Value(Value),
+}
+
+pub(crate) fn is_template_call(expr: &str) -> bool {
+    has_grammar_call_prefix(expr)
+}
+
+/// Evaluates the `catalog()` or `coalesce()` call of one `{{...}}` template.
+pub(crate) fn eval_template_call(
+    expr: &str,
+    scope: &Value,
+    deferred_roots: &[&str],
+    catalog: Option<&CatalogAnswers>,
+) -> Result<TemplateCall, String> {
+    match inspect_template_call(expr, deferred_roots, 0) {
+        Ok(true) => Ok(TemplateCall::Deferred),
+        Ok(false) => Ok(eval_template_value(expr, scope, catalog, 0)?
+            .map_or(TemplateCall::Unresolved, TemplateCall::Value)),
+        Err(_) => Ok(TemplateCall::Unresolved),
+    }
+}
+
+fn eval_template_value(
+    token: &str,
+    scope: &Value,
+    catalog: Option<&CatalogAnswers>,
+    depth: usize,
+) -> Result<Option<Value>, String> {
+    if depth > MAX_CALL_DEPTH {
+        return Ok(None);
+    }
+    let trimmed = strip_outer_parens(token.trim());
+    if !has_grammar_call_prefix(trimmed) {
+        return Ok(match inspect_template_arg(trimmed, &[], depth) {
+            Ok((_, ExprValue::Undefined)) => {
+                let path = PATH_INDEX_PATTERN.replace_all(trimmed, ".$1");
+                get_by_path(scope, &path).cloned()
+            }
+            Ok((_, literal)) => literal.into_json(),
+            Err(_) => None,
+        });
+    }
+    let Ok(call) = parse_call(trimmed) else {
+        return Ok(None);
+    };
+    if call.name == "coalesce" {
+        for &arg in &call.args {
+            let value = eval_template_value(arg, scope, catalog, depth + 1)?;
+            if value.as_ref().is_some_and(|v| !v.is_null() && v != "") {
+                return Ok(value);
+            }
+        }
+        return Ok(None);
+    }
+    let mut args = Vec::with_capacity(3);
+    for &arg in &call.args {
+        args.push(eval_template_value(arg, scope, catalog, depth + 1)?.unwrap_or_default());
+    }
+    let path = match args.get(2) {
+        Some(path) => path.as_str(),
+        None => Some(call.suffix),
+    };
+    let (Some(slug), Some(key), Some(path), Some(catalog)) = (
+        args[0].as_str().filter(|slug| !slug.is_empty()),
+        catalog_key(&ExprValue::from_json(&args[1])),
+        path,
+        catalog,
+    ) else {
+        return Ok(None);
+    };
+    catalog.lookup((slug.to_owned(), key, path.to_owned()))
 }
 
 /* --------------------- Parsing / Splitting Helpers ------------------------ */
@@ -1485,9 +1647,6 @@ fn get_by_safe_path(scope: &Scope<'_>, path: &str) -> ExprValue {
     ExprValue::from_json(current)
 }
 
-static PERSISTENCE_ONLY_REF: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\{\{\s*(?:secret|env)\.[^}]+\s*\}\}").expect("valid ref"));
-
 pub fn get_by_path<'a>(source: &'a Value, path: &str) -> Option<&'a Value> {
     let normalized = PATH_INDEX_PATTERN.replace_all(path, ".$1");
     let mut current = source;
@@ -1507,71 +1666,6 @@ pub fn get_by_path<'a>(source: &'a Value, path: &str) -> Option<&'a Value> {
         }
     }
     Some(current)
-}
-
-pub fn render_template_simple(value: &Value, scope: &Value) -> Value {
-    match value {
-        Value::String(s) => render_string_simple(s, scope),
-        Value::Array(arr) => Value::Array(
-            arr.iter()
-                .map(|item| render_template_simple(item, scope))
-                .collect(),
-        ),
-        Value::Object(map) => {
-            let mut out = Map::with_capacity(map.len());
-            for (k, v) in map {
-                out.insert(k.clone(), render_template_simple(v, scope));
-            }
-            Value::Object(out)
-        }
-        _ => value.clone(),
-    }
-}
-
-fn render_string_simple(value: &str, scope: &Value) -> Value {
-    if let Some(expr) = whole_template_reference(value) {
-        if expr.starts_with("secret.") || expr.starts_with("env.") {
-            return Value::String(String::new());
-        }
-        return match get_by_path(scope, expr) {
-            Some(Value::Null) | None => Value::String(String::new()),
-            Some(v) => v.clone(),
-        };
-    }
-    let rendered = MULTI_REF_PATTERN.replace_all(value, |caps: &regex::Captures<'_>| {
-        let expr = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-        if expr.starts_with("secret.") || expr.starts_with("env.") {
-            return String::new();
-        }
-        match get_by_path(scope, expr) {
-            Some(Value::Null) | None => String::new(),
-            Some(v @ Value::Object(_)) | Some(v @ Value::Array(_)) => {
-                serde_json::to_string(v).unwrap_or_default()
-            }
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Bool(b)) => b.to_string(),
-            Some(Value::Number(n)) => n.to_string(),
-        }
-    });
-    Value::String(rendered.into_owned())
-}
-
-pub fn project_workflow_outputs(
-    spec: &std::collections::BTreeMap<String, String>,
-    run_context: &Value,
-    run_input: &Value,
-) -> Value {
-    let scope = serde_json::json!({
-        "context": run_context,
-        "inputs": run_input,
-    });
-    let mut projected = Map::with_capacity(spec.len());
-    for (key, template) in spec {
-        let masked = PERSISTENCE_ONLY_REF.replace_all(template, "[redacted]");
-        let rendered = render_string_simple(&masked, &scope);
-        projected.insert(key.clone(), rendered);
-    }
-    Value::Object(projected)
 }
 
 fn parse_index(key: &str) -> Option<usize> {
@@ -1606,6 +1700,7 @@ mod tests {
             }),
             inputs: json!({}),
             template_values: None,
+            catalog: None,
             catalog_refused: None,
         };
         assert!(

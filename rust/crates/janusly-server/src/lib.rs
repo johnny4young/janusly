@@ -3,6 +3,7 @@ pub mod ai_runtime;
 pub mod alerts;
 pub mod auth;
 pub mod background_loops;
+pub(crate) mod catalog_calls;
 pub mod dag_engine;
 pub mod db_tools;
 pub mod exec_scope;

@@ -3,11 +3,8 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use janusly_core::dag_exec::redact_values;
+use janusly_core::dag_exec::{MIN_REDACTED_LENGTH, redact_values};
 use serde_json::{Map, Value};
-
-/// Shorter secrets cannot be redacted without mangling the text around them.
-pub const MIN_REDACTED_LENGTH: usize = 4;
 
 #[derive(Default)]
 pub struct ExecScope {

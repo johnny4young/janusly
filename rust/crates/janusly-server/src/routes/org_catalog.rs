@@ -19,7 +19,7 @@ use janusly_db::org_catalog::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::auth::{AuthContext, RouteGate};
@@ -1017,6 +1017,17 @@ pub(crate) async fn lookup_coalesce(
     keys: &[&str],
     path: &str,
 ) -> Result<LookupOutput, LookupError> {
+    let mut conn = pool.acquire().await.map_err(|_| LookupError::Db)?;
+    lookup_coalesce_on(&mut conn, org_id, type_slug, keys, path).await
+}
+
+pub(crate) async fn lookup_coalesce_on(
+    conn: &mut PgConnection,
+    org_id: &str,
+    type_slug: &str,
+    keys: &[&str],
+    path: &str,
+) -> Result<LookupOutput, LookupError> {
     validate_slug(type_slug).map_err(LookupError::Validation)?;
     let segments = validate_lookup_path(path).map_err(LookupError::Validation)?;
 
@@ -1044,7 +1055,7 @@ pub(crate) async fn lookup_coalesce(
 
     let mut first_result: Option<LookupOutput> = None;
     for (idx, &candidate) in candidates.iter().enumerate() {
-        let mut res = lookup_one(pool, org_id, type_slug, candidate, path, &segments).await?;
+        let mut res = lookup_one(conn, org_id, type_slug, candidate, path, &segments).await?;
         if idx == 0 {
             if res.found {
                 res.key = candidates[0].to_owned();
@@ -1070,7 +1081,7 @@ pub(crate) async fn lookup_coalesce(
 }
 
 async fn lookup_one(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     org_id: &str,
     type_slug: &str,
     key: &str,
@@ -1089,7 +1100,7 @@ async fn lookup_one(
         value: Value::Null,
     };
 
-    let Some(mut current) = db_cat::get_catalog_entry_by_key(pool, org_id, type_slug, key)
+    let Some(mut current) = db_cat::get_catalog_entry_by_key(conn, org_id, type_slug, key)
         .await
         .map_err(|_| LookupError::Db)?
     else {
@@ -1113,7 +1124,7 @@ async fn lookup_one(
         let is_last = idx == segments.len() - 1;
         if hops < MAX_LOOKUP_HOPS && validate_relation(segment).is_ok() {
             let targets =
-                db_cat::list_catalog_links_by_relation(pool, org_id, &current.id, segment)
+                db_cat::list_catalog_links_by_relation(conn, org_id, &current.id, segment)
                     .await
                     .map_err(|_| LookupError::Db)?;
             if !targets.is_empty() {
@@ -1160,7 +1171,7 @@ async fn lookup_one(
 
         if hops >= MAX_LOOKUP_HOPS && validate_relation(segment).is_ok() {
             let targets =
-                db_cat::list_catalog_links_by_relation(pool, org_id, &current.id, segment)
+                db_cat::list_catalog_links_by_relation(conn, org_id, &current.id, segment)
                     .await
                     .map_err(|_| LookupError::Db)?;
             if !targets.is_empty() {

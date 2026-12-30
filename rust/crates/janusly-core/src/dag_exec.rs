@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
@@ -7,7 +7,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::grammar::{Scope, evaluate_expression, get_by_path};
+use crate::grammar::{
+    CatalogAnswers, Scope, TemplateCall, eval_template_call, evaluate_expression, get_by_path,
+    is_template_call,
+};
 use crate::runmap::parse_absolute_instant;
 use crate::signature::{is_network_failure, is_timeout_failure};
 use crate::workflow::{Node, Workflow};
@@ -339,6 +342,8 @@ pub struct RenderOutput {
     pub rendered: Value,
     pub unresolved_paths: Vec<String>,
     pub redacted_values: Vec<String>,
+    /// Where each call that a later pass must run starts.
+    pub deferred_calls: HashSet<String>,
 }
 
 pub fn template_spans(expression: &str) -> Vec<String> {
@@ -354,201 +359,198 @@ pub fn mask_persistence_only_refs(template: &str) -> String {
         .into_owned()
 }
 
-pub fn render_template_with_redactions<FS, FE>(
+/// Values shorter than this could not be masked without mangling the output.
+pub const MIN_REDACTED_LENGTH: usize = 4;
+pub const MAX_RECORDED_UNRESOLVED_PATHS: usize = 20;
+
+type SecretLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+#[derive(Default)]
+pub struct RenderOptions<'a> {
+    /// Roots left verbatim for a later pass.
+    pub deferred_roots: &'a [&'a str],
+    /// Get UPPERCASED names. A secret that is not found fails the render; an
+    /// unset variable renders empty.
+    pub lookup_secret: Option<SecretLookup<'a>>,
+    pub lookup_env: Option<SecretLookup<'a>>,
+    pub catalog: Option<&'a CatalogAnswers>,
+    pub second_pass: Option<SecondPass<'a>>,
+}
+
+/// A render over an already rendered value. Only the calls that the first pass
+/// deferred run there: any other call came from run data.
+pub struct SecondPass<'a> {
+    pub deferred_calls: &'a HashSet<String>,
+    /// Where the value sits in the config that the first pass rendered.
+    pub path: String,
+}
+
+struct RenderState<'a> {
+    opts: &'a RenderOptions<'a>,
+    unresolved: BTreeSet<String>,
+    redacted: Vec<String>,
+    deferred_calls: HashSet<String>,
+}
+
+pub fn render_template_with_redactions(
     value: &Value,
     scope: &Value,
-    deferred_roots: &[&str],
-    lookup_secret: &mut FS,
-    lookup_env: &FE,
-) -> Result<RenderOutput, String>
-where
-    FS: FnMut(&str) -> Result<Option<String>, String>,
-    FE: Fn(&str) -> Option<String>,
-{
-    let mut unresolved = Vec::new();
-    let mut redacted = Vec::new();
-    let rendered = render_value_rec(
-        value,
-        scope,
-        deferred_roots,
-        lookup_secret,
-        lookup_env,
-        &mut unresolved,
-        &mut redacted,
-    )?;
+    opts: &RenderOptions<'_>,
+) -> Result<RenderOutput, String> {
+    let mut state = RenderState {
+        opts,
+        unresolved: BTreeSet::new(),
+        redacted: Vec::new(),
+        deferred_calls: HashSet::new(),
+    };
+    let path = opts.second_pass.as_ref().map_or("", |pass| &pass.path);
+    let rendered = state.value(value, path, scope)?;
     Ok(RenderOutput {
         rendered,
-        unresolved_paths: unresolved,
-        redacted_values: redacted,
+        unresolved_paths: state.unresolved.into_iter().collect(),
+        redacted_values: state.redacted,
+        deferred_calls: state.deferred_calls,
     })
 }
 
-fn render_value_rec<FS, FE>(
-    value: &Value,
-    scope: &Value,
-    deferred_roots: &[&str],
-    lookup_secret: &mut FS,
-    lookup_env: &FE,
-    unresolved: &mut Vec<String>,
-    redacted: &mut Vec<String>,
-) -> Result<Value, String>
-where
-    FS: FnMut(&str) -> Result<Option<String>, String>,
-    FE: Fn(&str) -> Option<String>,
-{
-    match value {
-        Value::String(text) => render_string(
-            text,
-            scope,
-            deferred_roots,
-            lookup_secret,
-            lookup_env,
-            unresolved,
-            redacted,
-        ),
-        Value::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(render_value_rec(
-                    item,
-                    scope,
-                    deferred_roots,
-                    lookup_secret,
-                    lookup_env,
-                    unresolved,
-                    redacted,
-                )?);
+impl RenderState<'_> {
+    fn value(&mut self, value: &Value, path: &str, scope: &Value) -> Result<Value, String> {
+        match value {
+            Value::String(text) => self.string(text, path, scope),
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| self.value(item, &format!("{path}/{index}"), scope))
+                .collect(),
+            Value::Object(map) => {
+                let mut out = Map::with_capacity(map.len());
+                for (key, item) in map {
+                    let rendered = self.value(item, &format!("{path}/{key:?}"), scope)?;
+                    out.insert(key.clone(), rendered);
+                }
+                Ok(Value::Object(out))
             }
-            Ok(Value::Array(out))
+            other => Ok(other.clone()),
         }
-        Value::Object(map) => {
-            let mut out = Map::with_capacity(map.len());
-            for (k, v) in map {
-                out.insert(
-                    k.clone(),
-                    render_value_rec(
-                        v,
-                        scope,
-                        deferred_roots,
-                        lookup_secret,
-                        lookup_env,
-                        unresolved,
-                        redacted,
-                    )?,
-                );
+    }
+
+    /// `None` keeps the span for a later pass. A call is located by where it
+    /// starts: `read_at` in this string, `write_at` in the rendered one.
+    fn span(
+        &mut self,
+        expr: &str,
+        path: &str,
+        (read_at, write_at): (usize, usize),
+        scope: &Value,
+    ) -> Result<Option<Value>, String> {
+        let opts = self.opts;
+        if is_template_call(expr) {
+            if let Some(pass) = &opts.second_pass
+                && !pass.deferred_calls.contains(&format!("{path}@{read_at}"))
+            {
+                self.track_unresolved(expr);
+                return Ok(Some(Value::Null));
             }
-            Ok(Value::Object(out))
+            return match eval_template_call(expr, scope, opts.deferred_roots, opts.catalog)? {
+                TemplateCall::Deferred => {
+                    self.deferred_calls.insert(format!("{path}@{write_at}"));
+                    Ok(None)
+                }
+                TemplateCall::Unresolved => {
+                    self.track_unresolved(expr);
+                    Ok(Some(Value::Null))
+                }
+                TemplateCall::Value(value) => Ok(Some(value)),
+            };
         }
-        other => Ok(other.clone()),
+        if is_deferred_path(expr, opts.deferred_roots) {
+            return Ok(None);
+        }
+        if let Some(name) = expr.strip_prefix("secret.") {
+            let name = name.to_uppercase();
+            let value = opts
+                .lookup_secret
+                .and_then(|lookup| lookup(&name))
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| format!("Missing secret: {name}"))?;
+            self.track_redacted(&value);
+            return Ok(Some(Value::String(value)));
+        }
+        if let Some(name) = expr.strip_prefix("env.") {
+            let value = opts
+                .lookup_env
+                .and_then(|lookup| lookup(&name.to_uppercase()));
+            let Some(value) = value else {
+                self.track_unresolved(expr);
+                return Ok(Some(Value::Null));
+            };
+            self.track_redacted(&value);
+            return Ok(Some(Value::String(value)));
+        }
+        let found = get_by_path(scope, expr);
+        if found.is_none() {
+            self.track_unresolved(expr);
+        }
+        Ok(Some(found.cloned().unwrap_or_default()))
+    }
+
+    fn string(&mut self, text: &str, path: &str, scope: &Value) -> Result<Value, String> {
+        if !text.contains("{{") {
+            return Ok(Value::String(text.to_owned()));
+        }
+        // A string that is one reference keeps the native type of its value.
+        if let Some(inner) = text
+            .trim()
+            .strip_prefix("{{")
+            .and_then(|s| s.strip_suffix("}}"))
+            && !inner.contains("{{")
+            && !inner.contains("}}")
+        {
+            let at = text.find("{{").unwrap_or(0);
+            return Ok(match self.span(inner.trim(), path, (at, at), scope)? {
+                None => Value::String(text.to_owned()),
+                Some(Value::Null) => Value::String(String::new()),
+                Some(value) => value,
+            });
+        }
+        let mut result = String::with_capacity(text.len());
+        let mut last = 0usize;
+        for caps in TEMPLATE_SPAN_RE.captures_iter(text) {
+            let Some(whole) = caps.get(0) else { continue };
+            result.push_str(&text[last..whole.start()]);
+            let at = (whole.start(), result.len());
+            match self.span(caps[1].trim(), path, at, scope)? {
+                None => result.push_str(whole.as_str()),
+                Some(Value::Null) => {}
+                Some(Value::String(s)) => result.push_str(&s),
+                Some(other) => result.push_str(&other.to_string()),
+            }
+            last = whole.end();
+        }
+        result.push_str(&text[last..]);
+        Ok(Value::String(result))
+    }
+
+    fn track_redacted(&mut self, value: &str) {
+        if value.len() >= MIN_REDACTED_LENGTH && !self.redacted.iter().any(|known| known == value) {
+            self.redacted.push(value.to_owned());
+        }
+    }
+
+    /// Names of variables stay out of the evidence.
+    fn track_unresolved(&mut self, expr: &str) {
+        let safe = if expr.starts_with("env.") {
+            "env.*".to_owned()
+        } else {
+            expr.chars().take(160).collect()
+        };
+        self.unresolved.insert(safe);
     }
 }
 
 fn is_deferred_path(expr: &str, deferred_roots: &[&str]) -> bool {
     let root = expr.split('.').next().unwrap_or("");
     deferred_roots.contains(&root)
-}
-
-fn resolve_expr<FS, FE>(
-    expr: &str,
-    scope: &Value,
-    lookup_secret: &mut FS,
-    lookup_env: &FE,
-    unresolved: &mut Vec<String>,
-    redacted: &mut Vec<String>,
-) -> Result<Option<Value>, String>
-where
-    FS: FnMut(&str) -> Result<Option<String>, String>,
-    FE: Fn(&str) -> Option<String>,
-{
-    if let Some(secret_name) = expr.strip_prefix("secret.") {
-        match lookup_secret(secret_name)? {
-            Some(val) => {
-                if !val.is_empty() {
-                    redacted.push(val.clone());
-                }
-                return Ok(Some(Value::String(val)));
-            }
-            None => return Err(format!("Missing secret: {secret_name}")),
-        }
-    }
-    if let Some(env_name) = expr.strip_prefix("env.") {
-        match lookup_env(env_name) {
-            Some(val) => {
-                if !val.is_empty() {
-                    redacted.push(val.clone());
-                }
-                return Ok(Some(Value::String(val)));
-            }
-            None => return Err(format!("Missing env variable: {env_name}")),
-        }
-    }
-    match get_by_path(scope, expr) {
-        Some(v) => Ok(Some(v.clone())),
-        None => {
-            if !unresolved.iter().any(|p| p == expr) {
-                unresolved.push(expr.to_owned());
-            }
-            Ok(None)
-        }
-    }
-}
-
-fn render_string<FS, FE>(
-    text: &str,
-    scope: &Value,
-    deferred_roots: &[&str],
-    lookup_secret: &mut FS,
-    lookup_env: &FE,
-    unresolved: &mut Vec<String>,
-    redacted: &mut Vec<String>,
-) -> Result<Value, String>
-where
-    FS: FnMut(&str) -> Result<Option<String>, String>,
-    FE: Fn(&str) -> Option<String>,
-{
-    if !text.contains("{{") {
-        return Ok(Value::String(text.to_owned()));
-    }
-    let trimmed = text.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix("{{")
-        .and_then(|s| s.strip_suffix("}}"))
-        && !inner.contains("{{")
-        && !inner.contains("}}")
-    {
-        let expr = inner.trim();
-        if is_deferred_path(expr, deferred_roots) {
-            return Ok(Value::String(text.to_owned()));
-        }
-        return match resolve_expr(expr, scope, lookup_secret, lookup_env, unresolved, redacted)? {
-            Some(v) => Ok(v),
-            None => Ok(Value::String(String::new())),
-        };
-    }
-
-    let mut result = String::with_capacity(text.len());
-    let mut last = 0usize;
-    for caps in TEMPLATE_SPAN_RE.captures_iter(text) {
-        let m = caps.get(0).unwrap();
-        result.push_str(&text[last..m.start()]);
-        let expr = caps[1].trim();
-        if is_deferred_path(expr, deferred_roots) {
-            result.push_str(m.as_str());
-        } else if let Some(val) =
-            resolve_expr(expr, scope, lookup_secret, lookup_env, unresolved, redacted)?
-        {
-            match val {
-                Value::Null => {}
-                Value::String(s) => result.push_str(&s),
-                Value::Number(n) => result.push_str(&n.to_string()),
-                Value::Bool(b) => result.push_str(if b { "true" } else { "false" }),
-                other => result.push_str(&serde_json::to_string(&other).unwrap_or_default()),
-            }
-        }
-        last = m.end();
-    }
-    result.push_str(&text[last..]);
-    Ok(Value::String(result))
 }
 
 pub fn redact_values(value: &Value, secrets: &[String]) -> Value {
@@ -875,6 +877,7 @@ pub fn execute_router_deterministic(
     rendered_config: &Map<String, Value>,
     run_context: &Value,
     stats: &HashMap<String, f64>,
+    catalog: Option<&CatalogAnswers>,
 ) -> Result<RouterPlan, ExecError> {
     let successor_ids: HashSet<String> = wf
         .edges
@@ -924,6 +927,7 @@ pub fn execute_router_deterministic(
                 context: run_context.clone(),
                 inputs: inputs_val.clone(),
                 template_values: None,
+                catalog,
                 catalog_refused: None,
             };
             eligible = evaluate_expression(expr, &scope).unwrap_or(false);
@@ -1645,27 +1649,27 @@ mod tests {
             "num": "{{context.s1.output.n}}",
             "token": "Bearer {{secret.api_key}}",
             "deferred": "{{item.id}}",
-            "missing": "{{context.nope.x}}"
+            "missing": "{{context.nope.x}}",
+            "unset": "a{{env.not_set}}b"
         });
         let out = render_template_with_redactions(
             &tmpl,
             &scope,
-            &["item"],
-            &mut |k| {
-                if k == "api_key" {
-                    Ok(Some("super-secret-value".to_owned()))
-                } else {
-                    Ok(None)
-                }
+            &RenderOptions {
+                deferred_roots: &["item"],
+                lookup_secret: Some(&|name| {
+                    (name == "API_KEY").then(|| "super-secret-value".to_owned())
+                }),
+                ..RenderOptions::default()
             },
-            &|_| None,
         )
         .unwrap();
         assert_eq!(out.rendered["greeting"], json!("hi alice"));
         assert_eq!(out.rendered["num"], json!(42));
         assert_eq!(out.rendered["token"], json!("Bearer super-secret-value"));
         assert_eq!(out.rendered["deferred"], json!("{{item.id}}"));
-        assert_eq!(out.unresolved_paths, vec!["context.nope.x"]);
+        assert_eq!(out.rendered["unset"], json!("ab"));
+        assert_eq!(out.unresolved_paths, vec!["context.nope.x", "env.*"]);
         assert_eq!(out.redacted_values, vec!["super-secret-value"]);
         let scrubbed = redact_values(&out.rendered, &out.redacted_values);
         assert_eq!(scrubbed["token"], json!("Bearer [redacted]"));
