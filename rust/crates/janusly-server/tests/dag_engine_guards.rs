@@ -3392,7 +3392,7 @@ async fn a_refused_account_stops_the_digest_and_loses_nobody() {
     let Some(pool) = test_pool().await else {
         return;
     };
-    for status in [401, 403] {
+    for status in [401, 402] {
         let revoked = Arc::new(AtomicBool::new(true));
         let answer = revoked.clone();
         let mail = MailStub::start(move |_| match answer.load(Ordering::Acquire) {
@@ -3416,6 +3416,60 @@ async fn a_refused_account_stops_the_digest_and_loses_nobody() {
         sent.sort();
         assert_eq!(sent, ["ada", "bob", "cyd"]);
         assert_eq!(digest_state(&pool, &org_id).await, (false, None));
+    }
+}
+
+#[tokio::test]
+async fn refusals_hold_back_only_the_refused_and_stop_after_three_in_a_row() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mail = MailStub::start(|to| match to.split('@').next() {
+        Some("ada" | "bob" | "dan") => 403,
+        Some("cyd") => 422,
+        Some("eve") => 400,
+        _ => 200,
+    })
+    .await;
+    // Admins, the requests of the first and of the second pass, and what is left.
+    for (admins, first, second, left) in [
+        // The default sender of Resend may only mail the account owner.
+        (
+            "ada bob owner",
+            "ada bob owner",
+            "bob ada",
+            "2 recipient(s) pending",
+        ),
+        // An accepted message ends the row.
+        (
+            "ada bob bye cyd dan fay",
+            "ada bob bye cyd dan fay",
+            "bob cyd dan",
+            "4 recipient(s) pending: 3 refusals in a row",
+        ),
+        (
+            "ada bob cyd dan eve",
+            "ada bob cyd",
+            "bob cyd dan",
+            "5 recipient(s) pending: 3 refusals in a row",
+        ),
+        (
+            "ada bob cyd owner",
+            "ada bob cyd",
+            "bob cyd owner ada",
+            "3 recipient(s) pending",
+        ),
+    ] {
+        let admins: Vec<_> = admins.split(' ').map(|name| (name, "admin")).collect();
+        let org_id = digest_org(&pool, "digest-403", &admins).await;
+        digest_pass(&pool).await;
+        assert_eq!(mail.sent_to(&org_id).await.join(" "), first);
+        digest_pass_after(&pool, &org_id, 60).await;
+        let sent = mail.sent_to(&org_id).await.join(" ");
+        assert_eq!(sent, format!("{first} {second}"));
+        let state = (true, Some(left.to_owned()));
+        assert_eq!(digest_state(&pool, &org_id).await, state);
     }
 }
 

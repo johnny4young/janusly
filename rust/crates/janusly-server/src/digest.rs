@@ -27,6 +27,8 @@ const RETRY_AFTER: Duration = Duration::from_secs(PASS_EVERY.as_secs() / 2);
 /// Somebody has to repair the account, and every try uses the email limit.
 const ACCOUNT_RETRY_AFTER: Duration =
     Duration::from_secs(PASS_EVERY.as_secs() * 6 - RETRY_AFTER.as_secs());
+/// So many in a row mean that the provider refuses the sender, not the recipient.
+const REFUSALS_IN_A_ROW: usize = 3;
 /// What one pass may take; the next one goes on from there.
 pub const PASS_LIMIT: Duration = Duration::from_secs(10 * 60);
 
@@ -116,6 +118,7 @@ async fn send_org(
     // Each retry starts one further on, or refused addresses could use up every pass.
     let first = batch.attempts.max(1) as usize - 1;
     pending.rotate_left(first % left.max(1));
+    let mut refused_in_a_row = 0;
     let mut cause = None;
     let mut wait = RETRY_AFTER;
     for to in pending.into_iter().take(RECIPIENTS_PER_PASS) {
@@ -143,6 +146,7 @@ async fn send_org(
                 left -= 1;
                 reached += 1;
                 unknown_in_a_row = 0;
+                refused_in_a_row = 0;
                 db::confirm_recipient(pool, org_id, &lease, to)
                     .await
                     .map_err(|err| format!("confirm recipient: {err}"))?;
@@ -167,7 +171,14 @@ async fn send_org(
                         break;
                     }
                     // The provider answers, so an earlier outage is over.
-                    _ => unknown_in_a_row = 0,
+                    _ => {
+                        unknown_in_a_row = 0;
+                        refused_in_a_row += 1;
+                        if refused_in_a_row == REFUSALS_IN_A_ROW {
+                            cause = Some(format!("{REFUSALS_IN_A_ROW} refusals in a row"));
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -250,9 +261,9 @@ enum Outcome {
     Sent,
     /// The provider may have accepted it.
     Unknown,
-    /// The provider does not want this message.
+    /// The provider does not want this message; others may pass.
     Refused,
-    /// The provider wants no message at all: a revoked key, a blocked sender.
+    /// The provider wants no message at all: a revoked key or an unpaid account.
     AccountRefused,
     /// Nothing can be sent for now: no mailer, no connection or a used-up limit.
     Held,
@@ -263,10 +274,10 @@ fn outcome(answer: &Value) -> Outcome {
         return Outcome::Sent;
     }
     match answer["statusCode"].as_u64() {
-        Some(400 | 422) => Outcome::Refused,
+        Some(401 | 402) => Outcome::AccountRefused,
         Some(408 | 429) => Outcome::Held,
-        // Resend, SendGrid and Cloudflare use 403 for the account, not for a recipient.
-        Some(401..500) => Outcome::AccountRefused,
+        // Resend's default sender gets a 403 for everybody but the account owner.
+        Some(400..500) => Outcome::Refused,
         None if answer["dispatched"] == json!(false) => Outcome::Held,
         _ => Outcome::Unknown,
     }
@@ -314,8 +325,8 @@ mod tests {
             (400, "refused"),
             (401, "account"),
             (402, "account"),
-            (403, "account"),
-            (404, "account"),
+            (403, "refused"),
+            (404, "refused"),
             (408, "held"),
             (422, "refused"),
             (429, "held"),
