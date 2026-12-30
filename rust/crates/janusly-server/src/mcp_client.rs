@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use http::Method;
+use janusly_core::grammar::is_sensitive_key;
 use janusly_core::hookwire::{
     DiscoveredMcpTool, changed_mcp_definition_parts, lookup_env_ref, mcp_allowed_commands_set,
     mcp_tool_definition_sha256, parse_mcp_env_refs, validate_mcp_transport_url,
@@ -105,29 +106,30 @@ pub async fn check_write_gate(pool: &PgPool, org_id: &str, gate: WriteGate) -> W
     gate.check(&lookup_env, &|_| consented)
 }
 
-/// Whether a connection value must be redacted. Only one short plain word, as in
-/// `LOG_LEVEL=info`, under names that suggest no credential is left readable:
-/// masking it would damage ordinary output.
-fn may_be_secret(names: &[&str], value: &str) -> bool {
-    const CREDENTIAL_PARTS: [&str; 11] = [
-        "secret", "token", "pass", "pwd", "key", "cred", "auth", "cookie", "session", "sign",
-        "private",
-    ];
-    let credential_name = names.iter().any(|name| {
-        let name = name.to_ascii_lowercase();
-        CREDENTIAL_PARTS.iter().any(|part| name.contains(part))
-    });
-    let one_case = |rest: &str| {
-        rest.bytes().all(|b| b.is_ascii_lowercase()) || rest.bytes().all(|b| b.is_ascii_uppercase())
+/// Settings that are public words: log levels, booleans and deployment names.
+/// Redacting them would damage ordinary output.
+const PUBLIC_ENV_VALUES: [&str; 8] = [
+    "debug",
+    "info",
+    "warn",
+    "error",
+    "true",
+    "false",
+    "production",
+    "development",
+];
+
+/// Every connection value is redacted except a public word, and even that one is
+/// when it comes from a credential.
+fn is_public_setting(key: &str, env_name: &str, value: &str) -> bool {
+    let is_credential = |name: &str| {
+        name.starts_with("JANUSLY_CRED_")
+            || is_sensitive_key(name)
+            || name
+                .match_indices(['_', '-'])
+                .any(|(at, _)| is_sensitive_key(&name[at + 1..]))
     };
-    let plain_word = value.len() < 12
-        && value.is_ascii()
-        && (one_case(value)
-            || value.get(1..).is_some_and(|rest| {
-                value.starts_with(|c: char| c.is_ascii_uppercase())
-                    && rest.bytes().all(|b| b.is_ascii_lowercase())
-            }));
-    credential_name || !plain_word
+    PUBLIC_ENV_VALUES.contains(&value) && !is_credential(key) && !is_credential(env_name)
 }
 
 fn resolve_connection_env_refs(
@@ -144,7 +146,7 @@ fn resolve_connection_env_refs(
     let mut resolved = HashMap::with_capacity(refs.len());
     for (key, env_ref) in refs {
         let value = lookup_env_ref(&env_ref.name).map_err(|err| format!("{err} for {key}"))?;
-        if may_be_secret(&[&key, &env_ref.name], &value) {
+        if !is_public_setting(&key, &env_ref.name, &value) {
             scope.register_secret(&value);
         }
         resolved.insert(key, value);

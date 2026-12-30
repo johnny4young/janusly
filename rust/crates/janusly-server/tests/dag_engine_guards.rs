@@ -2071,7 +2071,7 @@ async fn a_refused_connection_is_retried_unless_a_redirect_led_to_it() {
 }
 
 #[tokio::test]
-async fn an_ordinary_mcp_setting_does_not_damage_the_output() {
+async fn mcp_connection_values_are_redacted_unless_they_are_public_words() {
     let _guard = DB_QUEUE_LOCK.lock().await;
     let Some(pool) = test_pool().await else {
         return;
@@ -2079,35 +2079,65 @@ async fn an_ordinary_mcp_setting_does_not_damage_the_output() {
     allow_loopback_http();
     let engine = engine(&pool);
     let org_id = org("mcp-settings");
-    let answer = r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"information for zx81-blue and hunter"}]}}"#;
-    let (url, _) = http_stub(200, answer).await;
+    let ok = r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"information for zx81, east and production"}]}}"#;
+    let refused =
+        r#"{"jsonrpc":"2.0","id":2,"error":{"message":"information: zx81 refused in production"}}"#;
     let _env = [
         EnvSwitch::set("GUARD_LEVEL", "info"),
-        EnvSwitch::set("GUARD_ODD", "zx81-blue"),
-        EnvSwitch::set("GUARD_DB_PASS", "hunter"),
+        EnvSwitch::set("GUARD_PW", "zx81"),
+        EnvSwitch::set("GUARD_REGION", "east"),
+        EnvSwitch::set("GUARD_DB_PASSWORD", "production"),
     ];
-    let connection = Uuid::new_v4().to_string();
     let env = |name: &str| json!({ "kind": "env", "name": name });
-    let refs = json!({ "LOG_LEVEL": env("GUARD_LEVEL"), "ODD": env("GUARD_ODD"), "DB": env("GUARD_DB_PASS") });
-    sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, url, status, env_refs) VALUES ($1, $2, 'crm', 'http', $3, 'active', $4)")
-        .bind(&connection)
-        .bind(&org_id)
-        .bind(&url)
-        .bind(refs)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) VALUES ($1, $2, 'read', false, true)")
-        .bind(Uuid::new_v4().to_string())
-        .bind(&connection)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let node = json!([{ "id": "mcp", "type": "mcp_tool", "config": { "connectionAlias": "crm", "toolName": "read" } }]);
-    let run_id = start(&pool, &org_id, node, json!([]), "").await;
-    run_until_settled(&engine, 5).await;
-    let (status, state, error) = step(&pool, &run_id, "mcp").await;
-    assert_eq!(status, "succeeded", "{error}");
-    let expected = "information for [redacted] and [redacted]";
-    assert!(state.to_string().contains(expected), "{state}");
+    let refs = json!({
+        "LOG_LEVEL": env("GUARD_LEVEL"),
+        "PW": env("GUARD_PW"),
+        "REGION": env("GUARD_REGION"),
+        "DB": env("GUARD_DB_PASSWORD")
+    });
+    let answers = [
+        (
+            "good",
+            ok,
+            "information for [redacted], [redacted] and [redacted]",
+        ),
+        (
+            "bad",
+            refused,
+            "information: [redacted] refused in [redacted]",
+        ),
+    ];
+    for (alias, answer, expected) in answers {
+        let (url, _) = http_stub(200, answer).await;
+        let connection = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, url, status, env_refs) VALUES ($1, $2, $3, 'http', $4, 'active', $5)")
+            .bind(&connection)
+            .bind(&org_id)
+            .bind(alias)
+            .bind(&url)
+            .bind(&refs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO mcp_tool_descriptors (id, connection_id, name, write_side, enabled) VALUES ($1, $2, 'read', false, true)")
+            .bind(Uuid::new_v4().to_string())
+            .bind(&connection)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let node = json!([{ "id": "mcp", "type": "mcp_tool", "config": { "connectionAlias": alias, "toolName": "read" } }]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        let (_, state, error) = step(&pool, &run_id, "mcp").await;
+        let events: Vec<Value> =
+            sqlx::query_scalar("SELECT payload FROM run_events WHERE run_id = $1")
+                .bind(&run_id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let stored = format!("{state}{error}{}", json!(events));
+        assert!(stored.contains(expected), "{stored}");
+        assert!(!stored.contains("zx81"), "{stored}");
+        assert!(json!(events).to_string().contains(expected), "{stored}");
+    }
 }
