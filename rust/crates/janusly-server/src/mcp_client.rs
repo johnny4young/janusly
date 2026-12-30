@@ -918,7 +918,7 @@ pub async fn execute_mcp_tool(
         DEFAULT_TIMEOUT_MS
     };
 
-    let write_started = desc.write_side.then_some(&scope.write_started);
+    let write_scope = desc.write_side.then_some(scope);
     let call_res = match conn.transport.as_str() {
         "http" | "streamable_http" | "sse" => {
             call_tool_http(
@@ -927,13 +927,13 @@ pub async fn execute_mcp_tool(
                 &call.input,
                 &resolved_env,
                 timeout_ms,
-                write_started,
+                write_scope,
             )
             .await
         }
         "stdio" => {
-            if let Some(flag) = write_started {
-                flag.store(true, Ordering::Release);
+            if let Some(scope) = write_scope {
+                scope.begin_write();
             }
             call_tool_stdio(
                 pool,
@@ -1049,7 +1049,7 @@ async fn call_tool_http(
     input: &serde_json::Map<String, Value>,
     resolved_env: &HashMap<String, String>,
     timeout_ms: u64,
-    write_started: Option<&AtomicBool>,
+    write_scope: Option<&ExecScope>,
 ) -> Result<Value, (String, String)> {
     let plain = |error: String| (String::new(), error);
     let raw_url = conn.url.as_deref().unwrap_or("");
@@ -1065,8 +1065,8 @@ async fn call_tool_http(
         "params": { "name": tool_name, "arguments": input },
     });
     // Until here the tool itself cannot have run.
-    if let Some(flag) = write_started {
-        flag.store(true, Ordering::Release);
+    if let Some(scope) = write_scope {
+        scope.begin_write();
     }
     let answer = session.post(&call, timeout_ms).await;
     session.close();

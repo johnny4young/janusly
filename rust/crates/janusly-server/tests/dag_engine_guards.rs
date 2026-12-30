@@ -2533,3 +2533,60 @@ async fn writers_waiting_for_a_sheet_leave_the_pool_free() {
     let sheet = janusly_server::objectstore::get(&key, 1 << 20).await;
     assert_eq!(String::from_utf8(sheet.body).unwrap().lines().count(), 5);
 }
+
+#[tokio::test]
+async fn a_loop_runs_as_many_items_at_once_as_it_asks_for() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    // (open now, most open at once)
+    let open = Arc::new(Mutex::new((0usize, 0usize)));
+    let shared = open.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let open = shared.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let read = socket.read(&mut buf).await.unwrap_or(0);
+                {
+                    let mut open = open.lock().await;
+                    open.0 += 1;
+                    open.1 = open.1.max(open.0);
+                }
+                let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or("/");
+                let item: u64 = path.trim_start_matches('/').parse().unwrap_or(0);
+                tokio::time::sleep(Duration::from_millis(400 - item * 50)).await;
+                open.lock().await.0 -= 1;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 1\r\nconnection: close\r\n\r\n{item}"
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    let engine = engine_with_state(&pool);
+    for (concurrency, expected) in [(Some(3), 3), (None, 4), (Some(1), 1)] {
+        *open.lock().await = (0, 0);
+        let mut config = json!({
+            "items": [0, 1, 2, 3, 4, 5], "mode": "for_each", "tool": "http.request",
+            "input": { "url": format!("{base}/{{{{item}}}}") }
+        });
+        if let Some(concurrency) = concurrency {
+            config["concurrency"] = json!(concurrency);
+        }
+        let node = json!([{ "id": "each", "type": "loop", "config": config }]);
+        let run_id = start(&pool, &org("loop"), node, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        let (status, state, error) = step(&pool, &run_id, "each").await;
+        assert_eq!(status, "succeeded", "{error}");
+        assert_eq!(open.lock().await.1, expected);
+        let results = state["output"]["results"].as_array().unwrap();
+        let order: Vec<_> = results.iter().map(|r| r["json"].clone()).collect();
+        assert_eq!(json!(order), json!([0, 1, 2, 3, 4, 5]), "{state}");
+    }
+}

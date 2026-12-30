@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use futures_util::StreamExt;
 use http::Method;
 use janusly_core::ai::{redact_sensitive_keys, safe_persist_payload};
 use janusly_core::config::ReaperConfig;
@@ -562,7 +563,7 @@ impl DagEngine {
                     Ok(Err(panic)) => {
                         tracing::error!(run_id = %claim.run_id, node_id = %claim.node_id, panic = %scope.redact_text(&panic), "executor panicked");
                         let mut err = ExecError::plain("executor panicked");
-                        err.write_side = scope.write_started.load(Ordering::Acquire);
+                        err.write_side = scope.may_have_written();
                         ExecRace::Finished(Err(err))
                     }
                     Err(_) => ExecRace::Timeout,
@@ -589,7 +590,7 @@ impl DagEngine {
                         deadline.as_millis()
                     ),
                 );
-                err.write_side = scope.write_started.load(Ordering::Acquire);
+                err.write_side = scope.may_have_written();
                 if let Err(retry_err) = self
                     .persist_outcome("retry", &claim, || {
                         self.retry_or_fail(&claim, &node, &wf, &err)
@@ -603,7 +604,7 @@ impl DagEngine {
             ExecRace::Finished(Err(mut err)) => {
                 // The error of one agent turn hides the write of an earlier one.
                 if matches!(node.node_type.as_str(), "agent" | "multi_agent") {
-                    err.write_side |= scope.write_started.load(Ordering::Acquire);
+                    err.write_side |= scope.may_have_written();
                 }
                 if err.code == janusly_core::dag_exec::LOOP_SUPERSEDED_CODE {
                     return;
@@ -1324,7 +1325,9 @@ impl DagEngine {
 
         // Once sent, a mutating request may have been applied whatever comes back.
         let dispatched = Arc::new(AtomicBool::new(false));
-        let wrote_before = write_side && scope.write_started.swap(true, Ordering::AcqRel);
+        if write_side {
+            scope.begin_write();
+        }
         let resp = fetch_http_target(
             url,
             FetchOptions {
@@ -1345,7 +1348,7 @@ impl DagEngine {
             let mut err = ExecError::plain(e.to_string());
             err.write_side = write_side && dispatched.load(Ordering::Acquire);
             if write_side && !err.write_side {
-                scope.write_started.store(wrote_before, Ordering::Release);
+                scope.withdraw_write();
             }
             err
         })?;
@@ -1550,7 +1553,7 @@ impl DagEngine {
                 env.error.as_str()
             };
             let mut err = ExecError::plain(format!("mcp_tool failed: {err_txt}"));
-            err.write_side = env.write_side && scope.write_started.load(Ordering::Acquire);
+            err.write_side = env.write_side && scope.may_have_written();
             return Err(err);
         }
         Ok(json!({ "status": "completed", "output": env.output }))
@@ -2061,7 +2064,7 @@ impl DagEngine {
                     "Integration tool {tool_name} unavailable without server state"
                 )));
             };
-            scope.write_started.store(true, Ordering::Release);
+            scope.begin_write();
             let envelope = execute_integration_tool(
                 state,
                 &self.pool,
@@ -2103,7 +2106,7 @@ impl DagEngine {
                 return Err(ExecError::plain(err_msg));
             }
             if !dry_run && is_write_side_tool(tool_name) {
-                scope.write_started.store(true, Ordering::Release);
+                scope.begin_write();
             }
             let envelope = execute_extended_tool(
                 self.state.as_ref(),
@@ -2132,6 +2135,120 @@ impl DagEngine {
         }
 
         Err(ExecError::plain(format!("Unknown tool: {tool_name}")))
+    }
+
+    /// Runs one loop item between its two checkpoints. An error ends the loop.
+    async fn run_loop_item(
+        &self,
+        claim: &ClaimedNodeRow,
+        call: &LoopCall<'_>,
+        index: usize,
+        rendered: Result<(Map<String, Value>, String), ExecError>,
+        previous: Option<&db_dw::RunLoopItemRow>,
+    ) -> Result<LoopItem, ExecError> {
+        let describe = |err: &ExecError| {
+            let error = json!({ "message": err.message, "name": err.name, "code": err.code });
+            redact_values(&error, call.redacted_values)
+        };
+        let (tool_input, input_hash) = match rendered {
+            Ok(pair) => pair,
+            Err(err) => {
+                return Ok(LoopItem::Failed {
+                    error: describe(&err),
+                    unknown: false,
+                });
+            }
+        };
+
+        // Idempotent redrive: reuse checkpointed output for already-succeeded items.
+        if !call.dry_run
+            && let Some(prev) = previous
+            && prev.status == "succeeded"
+            && prev.tool == call.tool_name
+            && prev.input_hash == input_hash
+        {
+            let cached = prev
+                .result_json
+                .as_ref()
+                .and_then(|j| serde_json::from_str::<Value>(j.0.get()).ok())
+                .unwrap_or(Value::Null);
+            return Ok(LoopItem::Succeeded(cached));
+        }
+
+        let checkpoint = |saved: Result<u64, sqlx::Error>| match saved {
+            Ok(0) => Err(ExecError::coded(
+                janusly_core::dag_exec::LOOP_SUPERSEDED_CODE,
+                "loop item execution superseded by newer claim",
+            )),
+            Ok(_) => Ok(()),
+            Err(e) => {
+                let message = format!("Loop checkpoint persistence failed: {e}");
+                let mut err = ExecError::coded("LOOP_CHECKPOINT_FAILED", message);
+                err.write_side = call.write_side;
+                Err(err)
+            }
+        };
+        if !call.dry_run {
+            checkpoint(
+                db_dw::mark_run_loop_item_in_flight(
+                    &self.pool,
+                    &claim.org_id,
+                    &claim.run_id,
+                    &claim.node_id,
+                    index as i32,
+                    call.tool_name,
+                    &input_hash,
+                    call.execution_id,
+                )
+                .await,
+            )?;
+        }
+
+        let item = match self
+            .execute_unapproved_tool(
+                claim,
+                call.policy,
+                call.tool_name,
+                &tool_input,
+                call.dry_run,
+                call.scope,
+            )
+            .await
+        {
+            Ok(out) => LoopItem::Succeeded(redact_values(&out, call.redacted_values)),
+            Err(err) => LoopItem::Failed {
+                error: describe(&err),
+                unknown: !call.dry_run && !write_not_applied(&err),
+            },
+        };
+        if !call.dry_run {
+            let (status, stored, truncated) = match &item {
+                LoopItem::Succeeded(out) => {
+                    let size = serde_json::to_vec(out).unwrap_or_default().len();
+                    let stored = safe_persist_value(out, LOOP_ITEM_MAX_BYTES);
+                    ("succeeded", stored, size > LOOP_ITEM_MAX_BYTES)
+                }
+                LoopItem::Failed { error, unknown } => {
+                    let status = if *unknown { "unknown" } else { "failed" };
+                    (status, error.clone(), false)
+                }
+            };
+            checkpoint(
+                db_dw::save_run_loop_item_outcome(
+                    &self.pool,
+                    &claim.org_id,
+                    &claim.run_id,
+                    &claim.node_id,
+                    index as i32,
+                    call.execution_id,
+                    status,
+                    Some(&stored),
+                    truncated,
+                )
+                .await,
+            )?;
+        }
+        Ok(item)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2474,132 +2591,60 @@ impl DagEngine {
                 let mut unknown_indices: Vec<usize> = Vec::new();
                 let mut failures: Vec<Value> = Vec::new();
 
-                for (index, rendered) in rendered_inputs.into_iter().enumerate() {
-                    let (tool_input, input_hash) = match rendered {
-                        Ok(pair) => pair,
-                        Err(err) => {
-                            failed_indices.push(index);
-                            failures.push(json!({
-                                "index": index,
-                                "error": {
-                                    "message": err.message,
-                                    "name": err.name,
-                                    "code": err.code,
-                                },
-                            }));
-                            results.push(Value::Null);
-                            continue;
-                        }
-                    };
-
-                    // Idempotent redrive: reuse checkpointed output for already-succeeded items.
-                    if !dry_run
-                        && let Some(prev) = existing_items.get(&(index as i32))
-                        && prev.status == "succeeded"
-                        && prev.tool == tool_name
-                        && prev.input_hash == input_hash
-                    {
-                        let cached = prev
-                            .result_json
-                            .as_ref()
-                            .and_then(|j| serde_json::from_str::<Value>(j.0.get()).ok())
-                            .unwrap_or(Value::Null);
-                        succeeded_count += 1;
-                        results.push(cached);
-                        continue;
-                    }
-
-                    if !dry_run {
-                        let fenced = db_dw::mark_run_loop_item_in_flight(
-                            &self.pool,
-                            &claim.org_id,
-                            &claim.run_id,
-                            &claim.node_id,
-                            index as i32,
-                            tool_name,
-                            &input_hash,
-                            &execution_id,
-                        )
-                        .await
-                        .map_err(|e| {
-                            ExecError::plain(format!("checkpoint loop item start: {e}"))
-                        })?;
-                        if fenced == 0 {
-                            return Err(ExecError::coded(
-                                janusly_core::dag_exec::LOOP_SUPERSEDED_CODE,
-                                "loop item execution superseded by newer claim",
-                            ));
-                        }
-                    }
-
-                    let item_res = self
-                        .execute_unapproved_tool(
-                            claim,
-                            policy,
-                            tool_name,
-                            &tool_input,
-                            dry_run,
-                            scope,
-                        )
-                        .await;
-
-                    match item_res {
-                        Ok(out) => {
-                            let out = redact_values(&out, redacted_values);
-                            if !dry_run {
-                                let raw_bytes = serde_json::to_vec(&out).unwrap_or_default();
-                                let truncated = raw_bytes.len() > 64 * 1024;
-                                let stored = safe_persist_value(&out, 64 * 1024);
-                                let _ = db_dw::save_run_loop_item_outcome(
-                                    &self.pool,
-                                    &claim.org_id,
-                                    &claim.run_id,
-                                    &claim.node_id,
-                                    index as i32,
-                                    &execution_id,
-                                    "succeeded",
-                                    Some(&stored),
-                                    truncated,
-                                )
-                                .await;
+                let concurrency = config
+                    .get("concurrency")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(LOOP_DEFAULT_CONCURRENCY)
+                    .clamp(1, LOOP_MAX_CONCURRENCY) as usize;
+                let stopped = AtomicBool::new(false);
+                let call = LoopCall {
+                    tool_name,
+                    execution_id: &execution_id,
+                    write_side: loop_write_side,
+                    policy,
+                    dry_run,
+                    redacted_values,
+                    scope,
+                };
+                let calls = rendered_inputs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, rendered)| {
+                        let (call, stopped) = (&call, &stopped);
+                        let previous = existing_items.get(&(index as i32));
+                        async move {
+                            if stopped.load(Ordering::Acquire) {
+                                return None;
                             }
+                            let done = self
+                                .run_loop_item(claim, call, index, rendered, previous)
+                                .await;
+                            if done.is_err() {
+                                stopped.store(true, Ordering::Release);
+                            }
+                            Some((index, done))
+                        }
+                    });
+                // An error stops new items; the ones on their way still finish.
+                let mut done: Vec<_> = futures_util::stream::iter(calls)
+                    .buffer_unordered(concurrency)
+                    .filter_map(std::future::ready)
+                    .collect()
+                    .await;
+                done.sort_unstable_by_key(|(index, _)| *index);
+                for (index, item) in done {
+                    match item? {
+                        LoopItem::Succeeded(result) => {
                             succeeded_count += 1;
-                            results.push(out);
+                            results.push(result);
                         }
-                        Err(err) => {
-                            let err_val = redact_values(
-                                &json!({
-                                    "message": err.message,
-                                    "name": err.name,
-                                    "code": err.code,
-                                }),
-                                redacted_values,
-                            );
-                            let status = if dry_run || write_not_applied(&err) {
-                                "failed"
-                            } else {
+                        LoopItem::Failed { error, unknown } => {
+                            let mut failure = json!({ "index": index, "error": error });
+                            if unknown {
+                                failure["effectOutcome"] = json!("unknown");
                                 unknown_indices.push(index);
-                                "unknown"
-                            };
-                            if !dry_run {
-                                let _ = db_dw::save_run_loop_item_outcome(
-                                    &self.pool,
-                                    &claim.org_id,
-                                    &claim.run_id,
-                                    &claim.node_id,
-                                    index as i32,
-                                    &execution_id,
-                                    status,
-                                    Some(&err_val),
-                                    false,
-                                )
-                                .await;
                             }
                             failed_indices.push(index);
-                            let mut failure = json!({ "index": index, "error": err_val });
-                            if status == "unknown" {
-                                failure["effectOutcome"] = json!("unknown");
-                            }
                             failures.push(failure);
                             results.push(Value::Null);
                         }
@@ -4780,6 +4825,30 @@ impl DagEngine {
 }
 
 /* --------------------- Support Helpers ----------------------------------- */
+
+const LOOP_DEFAULT_CONCURRENCY: u64 = 4;
+const LOOP_MAX_CONCURRENCY: u64 = 20;
+const LOOP_ITEM_MAX_BYTES: usize = 64 * 1024;
+
+/// What every item of one `for_each` execution shares.
+struct LoopCall<'a> {
+    tool_name: &'a str,
+    execution_id: &'a str,
+    write_side: bool,
+    policy: &'a HashSet<String>,
+    dry_run: bool,
+    redacted_values: &'a [String],
+    scope: &'a ExecScope,
+}
+
+enum LoopItem {
+    Succeeded(Value),
+    /// `unknown` when the write may have been applied all the same.
+    Failed {
+        error: Value,
+        unknown: bool,
+    },
+}
 
 enum ExecRace {
     Finished(Result<NodeOutcome, ExecError>),

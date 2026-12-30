@@ -1,7 +1,7 @@
 //! What one node execution leaves behind, even when its future is dropped.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use chrono::{DateTime, Utc};
@@ -10,8 +10,9 @@ use serde_json::{Map, Value};
 
 #[derive(Default)]
 pub struct ExecScope {
-    /// An external write may have happened, so the node must not be retried.
-    pub write_started: AtomicBool,
+    /// Writes that may have reached a provider. A count, because one call of a
+    /// loop can learn that it never left while another is still on its way.
+    writes: AtomicUsize,
     secrets: Mutex<Vec<String>>,
     approved: OnceLock<ApprovedCredentials>,
 }
@@ -23,6 +24,21 @@ pub type ApprovedCredentials = HashMap<String, Option<(String, DateTime<Utc>)>>;
 impl ExecScope {
     fn lock(&self) -> MutexGuard<'_, Vec<String>> {
         self.secrets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Call it before a write leaves: the future may be dropped at any await.
+    pub fn begin_write(&self) {
+        self.writes.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Takes back one `begin_write` whose request provably never left.
+    pub fn withdraw_write(&self) {
+        self.writes.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// An external write may have happened, so the node must not be retried.
+    pub fn may_have_written(&self) -> bool {
+        self.writes.load(Ordering::Acquire) > 0
     }
 
     /// Binds the rest of this execution to the revisions the approval covered.
@@ -121,6 +137,17 @@ mod tests {
                 Some(format!("credential changed after approval: {name}"))
             );
         }
+    }
+
+    #[test]
+    fn a_call_that_never_left_does_not_hide_another_write() {
+        let scope = ExecScope::default();
+        scope.begin_write();
+        scope.begin_write();
+        scope.withdraw_write();
+        assert!(scope.may_have_written());
+        scope.withdraw_write();
+        assert!(!scope.may_have_written());
     }
 
     #[test]
