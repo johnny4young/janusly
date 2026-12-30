@@ -977,6 +977,7 @@ dependencies = [
  "bytes",
  "chrono",
  "flate2",
+ "futures-util",
  "hex",
  "hmac",
  "http",

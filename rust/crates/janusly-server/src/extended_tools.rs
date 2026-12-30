@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use http::Method;
 use janusly_core::alerts_core::{
-    PDF_EXPANDED_TEMPLATE_MAX, PDF_TEMPLATE_MAX, evaluate_pagerduty_policy, is_safe_db_identifier,
-    redact_db_error, render_html_pdf, render_markdown_pdf, substitute_pdf_variables_bounded,
-    validate_customer_sql, validate_pdf_filename, verify_pagerduty_outcome,
+    PDF_EXPANDED_TEMPLATE_MAX, PDF_TEMPLATE_MAX, evaluate_pagerduty_policy, render_html_pdf,
+    render_markdown_pdf, substitute_pdf_variables_bounded, validate_pdf_filename,
+    verify_pagerduty_outcome,
 };
 use janusly_core::orgconfig::{get_definition, resolve_one};
 use janusly_core::ssrf::{is_private_hostname, is_private_ip, normalize_hostname};
@@ -21,14 +21,15 @@ use janusly_db::engine_extras as db_ex;
 use janusly_db::trigger_ingest as db_ti;
 use janusly_db::workflow_meta as db_meta;
 use serde_json::{Map, Value, json};
+use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{Column, PgPool, Row, ValueRef};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::ai_runtime::{
     MemoryCommitInput, MemoryRecallInput, memory_commit, memory_enabled, memory_recall,
 };
+use crate::db_tools::{check_db_input, run_db_tool, safe_db_error};
 use crate::exec_scope::ExecScope;
 use crate::objectstore;
 use crate::outbound_http::{FetchOptions, fetch_http_target};
@@ -36,8 +37,6 @@ use crate::routes::credentials::resolve_credential_secret_ref;
 
 const SHEET_MAX_BYTES: usize = 8 << 20;
 const SHEET_MAX_ROWS_PER_CALL: usize = 1000;
-const DB_MAX_ROWS_DEFAULT: i64 = 100;
-const DB_MAX_ROWS_LIMIT: i64 = 1000;
 
 /// Static write-side metadata for every built-in and integration tool.
 pub fn is_write_side_tool(tool_name: &str) -> bool {
@@ -54,6 +53,7 @@ pub fn is_write_side_tool(tool_name: &str) -> bool {
             | "pagerduty.incident.acknowledge"
             | "pagerduty.incident.snooze"
             | "db.query.write"
+            | "db.query.transaction"
             | "vector.upsert"
     )
 }
@@ -94,6 +94,7 @@ pub fn is_extended_tool(tool_name: &str) -> bool {
             | "db.schema.describe"
             | "db.query.read"
             | "db.query.write"
+            | "db.query.transaction"
             | "vector.search"
             | "vector.upsert"
     )
@@ -153,9 +154,9 @@ pub async fn execute_extended_tool(
             )
             .await
         }
-        "db.schema.describe" => execute_db_schema_describe(state, pool, org_id, input, scope).await,
-        "db.query.read" => execute_db_query(state, pool, org_id, input, false, scope).await,
-        "db.query.write" => execute_db_query(state, pool, org_id, input, true, scope).await,
+        "db.schema.describe" | "db.query.read" | "db.query.write" | "db.query.transaction" => {
+            execute_db_tool(state, pool, org_id, tool_name, input, scope).await
+        }
         "vector.search" => execute_vector_search(pool, org_id, run_id, input).await,
         "vector.upsert" => execute_vector_upsert(pool, org_id, run_id, input).await,
         _ => json!({ "ok": false, "error": format!("Unsupported tool: {tool_name}") }),
@@ -1356,179 +1357,32 @@ async fn connect_customer_pg(
         .acquire_timeout(Duration::from_secs(5))
         .connect(&dsn)
         .await
-        .map_err(|e| redact_db_error(&e.to_string()))
+        .map_err(|e| e.to_string())
 }
 
-async fn execute_db_schema_describe(
+async fn execute_db_tool(
     state: Option<&AppState>,
     pool: &PgPool,
     org_id: &str,
+    tool_name: &str,
     input: &Map<String, Value>,
     scope: &ExecScope,
 ) -> Value {
+    let refused = |error: String| json!({ "ok": false, "dispatched": false, "error": error });
+    if let Err(err) = check_db_input(tool_name, input) {
+        return refused(err);
+    }
     let cred_name = input
         .get("credential")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if cred_name.is_empty() {
-        return json!({ "ok": false, "error": "db.schema.describe requires credential" });
-    }
-    let schema = input
-        .get("schema")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("public");
-    if !is_safe_db_identifier(schema) {
-        return json!({ "ok": false, "error": "schema must be a valid identifier" });
-    }
+        .unwrap_or("");
     let cust_pool = match connect_customer_pg(state, pool, org_id, cred_name, scope).await {
         Ok(p) => p,
-        Err(err) => return json!({ "ok": false, "error": err }),
+        Err(err) => return refused(safe_db_error(&err, scope)),
     };
-
-    let rows = sqlx::query_as::<_, (String, String, String, String)>(
-        "SELECT table_name, column_name, data_type, is_nullable \
-         FROM information_schema.columns \
-         WHERE table_schema = $1 \
-         ORDER BY table_name, ordinal_position \
-         LIMIT 2000",
-    )
-    .bind(schema)
-    .fetch_all(&cust_pool)
-    .await;
+    let envelope = run_db_tool(&cust_pool, tool_name, input, scope).await;
     cust_pool.close().await;
-
-    match rows {
-        Ok(cols) => {
-            let mut tables: HashMap<String, Vec<Value>> = HashMap::new();
-            for (t, c, dt, nul) in cols {
-                tables.entry(t).or_default().push(json!({
-                    "name": c,
-                    "dataType": dt,
-                    "nullable": nul.eq_ignore_ascii_case("YES"),
-                }));
-            }
-            json!({ "ok": true, "schema": schema, "tables": tables })
-        }
-        Err(err) => json!({ "ok": false, "error": redact_db_error(&err.to_string()) }),
-    }
-}
-
-async fn execute_db_query(
-    state: Option<&AppState>,
-    pool: &PgPool,
-    org_id: &str,
-    input: &Map<String, Value>,
-    write_allowed: bool,
-    scope: &ExecScope,
-) -> Value {
-    let cred_name = input
-        .get("credential")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let sql = input.get("sql").and_then(Value::as_str).unwrap_or("");
-    if cred_name.is_empty() || sql.trim().is_empty() {
-        return json!({ "ok": false, "error": "db query requires credential and sql" });
-    }
-    let params = input
-        .get("params")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if let Err(err) = validate_customer_sql(sql, write_allowed, params.len()) {
-        return json!({ "ok": false, "error": err });
-    }
-    let max_rows = input
-        .get("maxRows")
-        .and_then(Value::as_i64)
-        .unwrap_or(DB_MAX_ROWS_DEFAULT)
-        .clamp(1, DB_MAX_ROWS_LIMIT) as usize;
-    let timeout_ms = input
-        .get("timeoutMs")
-        .and_then(Value::as_u64)
-        .unwrap_or(30_000)
-        .clamp(100, 120_000);
-
-    let cust_pool = match connect_customer_pg(state, pool, org_id, cred_name, scope).await {
-        Ok(p) => p,
-        Err(err) => return json!({ "ok": false, "error": err }),
-    };
-
-    let run_res = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        let mut tx = cust_pool.begin().await?;
-        if !write_allowed {
-            sqlx::query("SET TRANSACTION READ ONLY")
-                .execute(&mut *tx)
-                .await?;
-        }
-        let mut q = sqlx::query(sql);
-        for p in &params {
-            q = match p {
-                Value::Null => q.bind(Option::<String>::None),
-                Value::Bool(b) => q.bind(*b),
-                Value::Number(n) => {
-                    if let Some(i) = n.as_i64() {
-                        q.bind(i)
-                    } else if let Some(f) = n.as_f64() {
-                        q.bind(f)
-                    } else {
-                        q.bind(n.to_string())
-                    }
-                }
-                Value::String(s) => q.bind(s.clone()),
-                other => q.bind(sqlx::types::Json(other.clone())),
-            };
-        }
-        let rows = q.fetch_all(&mut *tx).await?;
-        let truncated = rows.len() > max_rows;
-        let out_rows: Vec<Value> = rows
-            .into_iter()
-            .take(max_rows)
-            .map(|r| pg_row_to_json(&r))
-            .collect();
-        tx.commit().await?;
-        Ok::<(Vec<Value>, bool), sqlx::Error>((out_rows, truncated))
-    })
-    .await;
-    cust_pool.close().await;
-
-    match run_res {
-        Ok(Ok((rows, truncated))) => json!({
-            "ok": true,
-            "rowCount": rows.len(),
-            "truncated": truncated,
-            "rows": rows,
-        }),
-        Ok(Err(err)) => json!({ "ok": false, "error": redact_db_error(&err.to_string()) }),
-        Err(_) => json!({ "ok": false, "error": "database query timed out" }),
-    }
-}
-
-fn pg_row_to_json(row: &sqlx::postgres::PgRow) -> Value {
-    let mut map = Map::new();
-    for (idx, col) in row.columns().iter().enumerate() {
-        let name = col.name().to_owned();
-        if let Ok(raw) = row.try_get_raw(idx)
-            && raw.is_null()
-        {
-            map.insert(name, Value::Null);
-            continue;
-        }
-        let val = row
-            .try_get::<String, _>(idx)
-            .map(Value::String)
-            .or_else(|_| row.try_get::<i64, _>(idx).map(|n| json!(n)))
-            .or_else(|_| row.try_get::<i32, _>(idx).map(|n| json!(n)))
-            .or_else(|_| row.try_get::<f64, _>(idx).map(|n| json!(n)))
-            .or_else(|_| row.try_get::<bool, _>(idx).map(Value::Bool))
-            .or_else(|_| row.try_get::<Value, _>(idx))
-            .unwrap_or(Value::Null);
-        map.insert(name, val);
-    }
-    Value::Object(map)
+    envelope
 }
 
 /* ----------------------------- Vector Memory ------------------------------ */

@@ -870,3 +870,161 @@ async fn a_router_keeps_secrets_from_its_decision_and_the_model() {
     assert_eq!(seen.len(), 1);
     assert!(!seen[0].contains(secret), "{}", seen[0]);
 }
+
+async fn publish(pool: &PgPool, org_id: &str, nodes: Value, edges: Value) -> String {
+    let workflow_id = format!("wf-{}", Uuid::new_v4());
+    let dag = json!({ "dslVersion": "1.0", "id": workflow_id, "name": "child", "nodes": nodes, "edges": edges });
+    sqlx::query(
+        "INSERT INTO workflows (id, org_id, name, status) VALUES ($1, $2, 'child', 'active')",
+    )
+    .bind(&workflow_id)
+    .bind(org_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO workflow_versions (id, org_id, workflow_id, version, dag_json) VALUES ($1, $2, $3, 1, $4)")
+        .bind(Uuid::new_v4().to_string())
+        .bind(org_id)
+        .bind(&workflow_id)
+        .bind(sqlx::types::Json(dag))
+        .execute(pool)
+        .await
+        .unwrap();
+    workflow_id
+}
+
+#[tokio::test]
+async fn a_subworkflow_runs_past_its_first_step() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let engine = engine(&pool);
+    let org_id = org("child-steps");
+    let child = publish(
+        &pool,
+        &org_id,
+        json!([{ "id": "a", "type": "noop", "config": {} }, { "id": "b", "type": "noop", "config": {} }]),
+        json!([{ "from": "a", "to": "b" }]),
+    )
+    .await;
+    let nodes = json!([{ "id": "call", "type": "subworkflow", "config": { "workflowId": child } }]);
+    let run_id = start(&pool, &org_id, nodes, json!([]), "").await;
+    run_until_settled(&engine, 6).await;
+    let (status, _, error) = step(&pool, &run_id, "call").await;
+    assert_eq!(status, "succeeded", "{error}");
+}
+
+#[tokio::test]
+async fn database_tools_convert_types_and_bound_their_work() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("db-tools");
+    let dsn = std::env::var("JANUSLY_DATABASE_URL").unwrap();
+    seed_credential(&pool, &org_id, "customer", "postgres", &dsn).await;
+    let schema = format!("customer_{}", Uuid::new_v4().simple());
+    for sql in [
+        format!("CREATE SCHEMA {schema}"),
+        format!("CREATE TYPE {schema}.mood AS ENUM ('ok', 'bad')"),
+        format!(
+            "CREATE TABLE {schema}.t (id uuid PRIMARY KEY, day date, at timestamptz, plain timestamp, amount numeric(20,4), \
+             small smallint, ratio real, tags text[], grid int[][], mood {schema}.mood, doc jsonb, note varchar(20), span interval, spot point)"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&pool).await.unwrap();
+    }
+    let run = async |tool: &str, input: Value| {
+        let mut input = input;
+        input["credential"] = json!("customer");
+        let node = json!([{ "id": "db", "type": "tool", "config": { "tool": tool, "resultPolicy": "envelope", "input": input } }]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        run_until_settled(&engine, 3).await;
+        let (_, state, error) = step(&pool, &run_id, "db").await;
+        assert!(error.is_null(), "{error}");
+        state["output"]["result"].clone()
+    };
+    let id = "6f1c1a52-0d5c-4b0e-9a53-6a4f0a5a7c11";
+    let written = run(
+        "db.query.transaction",
+        json!({ "statements": [
+            { "sql": format!("insert into {schema}.t values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"),
+              "params": [id, "2026-01-02", "2026-01-02T03:04:05.12+02:00", "2026-01-02 03:04:05", "1234567890123456.7891",
+                         7, 0.1, ["a\"b", null, "c,d"], [[1, 2], [3, 4]], "ok", { "k": [1] }, "plain $1", "1 day 02:00:00"] },
+            { "sql": format!("select id, note from {schema}.t where id = $1 and day >= $2 and (note = $3 or $3 is null)"),
+              "params": [id, "2026-01-01", null] }
+        ] }),
+    )
+    .await;
+    assert_eq!(written["ok"], json!(true), "{written}");
+    assert_eq!(written["results"][0]["rowCount"], json!(1));
+    assert_eq!(
+        written["results"][1]["rows"],
+        json!([{ "id": id, "note": "plain $1" }])
+    );
+    let columns = "id, day, at, plain, amount, small, ratio, tags, grid, mood, doc, note, span";
+    let read = run(
+        "db.query.read",
+        json!({ "sql": format!("select {columns} from {schema}.t") }),
+    )
+    .await;
+    assert_eq!(
+        read["rows"][0],
+        json!({
+            "id": id, "day": "2026-01-02", "at": "2026-01-02T01:04:05.12Z", "plain": "2026-01-02T03:04:05Z",
+            "amount": "1234567890123456.7891", "small": 7, "ratio": 0.1, "tags": ["a\"b", null, "c,d"],
+            "grid": [[1, 2], [3, 4]], "mood": "ok", "doc": { "k": [1] }, "note": "plain $1", "span": "1 day 02:00:00"
+        }),
+        "{read}"
+    );
+    let bounded = run(
+        "db.query.read",
+        json!({ "sql": "select generate_series(1, 100000000) as n", "maxRows": 2 }),
+    )
+    .await;
+    assert_eq!(
+        (&bounded["rows"], &bounded["truncated"]),
+        (&json!([{ "n": 1 }, { "n": 2 }]), &json!(true)),
+        "{bounded}"
+    );
+    let unsupported = run(
+        "db.query.read",
+        json!({ "sql": "select point(1, 2) as spot" }),
+    )
+    .await;
+    assert!(
+        unsupported["error"]
+            .as_str()
+            .unwrap()
+            .contains("cast it to text"),
+        "{unsupported}"
+    );
+    // A failed statement leaves nothing behind and says that it was not applied.
+    let failed = run(
+        "db.query.transaction",
+        json!({ "statements": [
+            { "sql": format!("delete from {schema}.t") },
+            { "sql": "select $1::int as n", "params": ["x"] }
+        ] }),
+    )
+    .await;
+    assert_eq!(failed["dispatched"], json!(false), "{failed}");
+    let left: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {schema}.t"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 1);
+    let described = run(
+        "db.schema.describe",
+        json!({ "schema": schema, "tables": ["t"] }),
+    )
+    .await;
+    assert_eq!(described["tables"][0]["columns"][1]["type"], json!("date"));
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}

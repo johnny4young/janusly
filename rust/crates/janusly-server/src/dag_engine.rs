@@ -2812,8 +2812,7 @@ impl DagEngine {
             sqlx::query(
                 "INSERT INTO run_nodes (id, run_id, org_id, node_id, status, attempts, \
                                         enqueued_at, queue_publication_repair_after, queue_publication_generation) \
-                 VALUES ($1, $2, $3, $4, $5, $6, \
-                         CASE WHEN $7 THEN clock_timestamp() ELSE NULL END, \
+                 VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), \
                          CASE WHEN $7 THEN clock_timestamp() ELSE NULL END, \
                          CASE WHEN $7 THEN 1 ELSE 0 END)",
             )

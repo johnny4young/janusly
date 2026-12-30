@@ -1,7 +1,7 @@
 //! Pure domain helpers for alert policy matching, Slack Block Kit interactive cards,
 //! PDF 1.4 Markdown/HTML generation, customer SQL validation, and PagerDuty policy evaluation.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Datelike, NaiveTime, Timelike, Utc};
@@ -810,104 +810,14 @@ fn build_pdf_bytes(lines: &[PdfLine]) -> Vec<u8> {
     out
 }
 
-/* ------------------------- Customer SQL Validation ------------------------ */
+/* ------------------------- Customer Database Errors ----------------------- */
 
-pub const DB_SQL_TEXT_MAX: usize = 20_000;
-
-static DB_SAFE_IDENT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").expect("ident regex"));
-static DB_COMMENT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"--|/\*").expect("comment regex"));
-static DB_DANGEROUS_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(create|alter|drop|truncate|grant|revoke|copy|listen|notify|vacuum|analyze|call|do|execute|prepare|deallocate|reset|show|begin|commit|rollback|savepoint|release)\b")
-        .expect("dangerous sql regex")
-});
-static DB_CTE_WRITE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(insert|update|delete|merge)\b").expect("cte write regex"));
-static DB_PLACEHOLDER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\$(\d+)").expect("placeholder regex"));
-static DB_QUOTED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"'(?:[^']|'')*'|"(?:[^"]|"")*""#).expect("quoted regex"));
 static DB_PG_URL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)postgres(?:ql)?://\S+").expect("pg url regex"));
-
-pub fn is_safe_db_identifier(ident: &str) -> bool {
-    !ident.is_empty() && ident.len() <= 63 && DB_SAFE_IDENT_RE.is_match(ident)
-}
 
 pub fn redact_db_error(err: &str) -> String {
     let no_urls = DB_PG_URL_RE.replace_all(err, "[REDACTED_DSN]");
     scrub_secret_shapes(&no_urls)
-}
-
-pub fn validate_customer_sql(
-    sql: &str,
-    write_allowed: bool,
-    param_count: usize,
-) -> Result<(), String> {
-    let trimmed = sql.trim();
-    if trimmed.is_empty() || trimmed.len() > DB_SQL_TEXT_MAX {
-        return Err(format!(
-            "sql must be non-empty and at most {DB_SQL_TEXT_MAX} bytes"
-        ));
-    }
-    if trimmed.contains(';') {
-        return Err("sql must be a single statement without semicolons".to_owned());
-    }
-    if trimmed.contains("$$") {
-        return Err("dollar-quoted SQL strings are not allowed".to_owned());
-    }
-    let code = DB_QUOTED_RE.replace_all(trimmed, " '' ");
-    if DB_COMMENT_RE.is_match(&code) {
-        return Err("SQL comments are not allowed".to_owned());
-    }
-    let verb = code
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if write_allowed {
-        if !matches!(verb.as_str(), "insert" | "update" | "delete" | "with") {
-            return Err(
-                "db.query.write only accepts INSERT, UPDATE, DELETE, or WITH statements".to_owned(),
-            );
-        }
-    } else {
-        if !matches!(verb.as_str(), "select" | "with" | "values") {
-            return Err("db.query.read only accepts SELECT, WITH, or VALUES statements".to_owned());
-        }
-        if DB_CTE_WRITE_RE.is_match(&code) {
-            return Err(
-                "db.query.read cannot contain write verbs (INSERT/UPDATE/DELETE/MERGE)".to_owned(),
-            );
-        }
-    }
-    // Allow `ON CONFLICT (...) DO NOTHING / DO UPDATE` while rejecting standalone `DO` blocks.
-    let without_upsert_do = Regex::new(r"(?i)\bdo\s+(?:nothing|update)\b")
-        .expect("upsert regex")
-        .replace_all(&code, " ");
-    if DB_DANGEROUS_RE.is_match(&without_upsert_do) {
-        return Err("SQL contains a disallowed DDL or session statement".to_owned());
-    }
-    let mut max_placeholder = 0usize;
-    let mut seen: HashSet<usize> = HashSet::new();
-    for caps in DB_PLACEHOLDER_RE.captures_iter(&code) {
-        let idx: usize = caps
-            .get(1)
-            .and_then(|m| m.as_str().parse().ok())
-            .unwrap_or(0);
-        if idx == 0 {
-            return Err("SQL placeholders must start at $1".to_owned());
-        }
-        max_placeholder = max_placeholder.max(idx);
-        seen.insert(idx);
-    }
-    if max_placeholder != param_count || seen.len() != param_count {
-        return Err(format!(
-            "SQL placeholders ($1..${max_placeholder}) do not match params length ({param_count})"
-        ));
-    }
-    Ok(())
 }
 
 /* --------------------- PagerDuty Policy & Verification -------------------- */
@@ -1161,30 +1071,5 @@ mod tests {
         let bytes = render_markdown_pdf(&expanded);
         assert!(bytes.starts_with(b"%PDF-1.4\n"));
         assert!(bytes.ends_with(b"%%EOF\n"));
-    }
-
-    #[test]
-    fn customer_sql_validator_enforces_read_only_and_placeholders() {
-        assert!(
-            validate_customer_sql("SELECT id, name FROM users WHERE id = $1", false, 1).is_ok()
-        );
-        assert!(validate_customer_sql("SELECT 1; DROP TABLE users", false, 0).is_err());
-        assert!(
-            validate_customer_sql(
-                "WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x",
-                false,
-                0
-            )
-            .is_err()
-        );
-        assert!(
-            validate_customer_sql(
-                "INSERT INTO logs (msg) VALUES ($1) ON CONFLICT (id) DO NOTHING",
-                true,
-                1
-            )
-            .is_ok()
-        );
-        assert!(validate_customer_sql("SELECT * FROM users WHERE id = $1", false, 0).is_err());
     }
 }

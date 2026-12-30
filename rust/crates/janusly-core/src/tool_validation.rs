@@ -600,7 +600,7 @@ fn validate_tool_semantics(
         "db.schema.describe" => validate_db_schema(input, options),
         "db.query.read" => validate_db_query(input, "read", options),
         "db.query.write" => validate_db_query(input, "write", options),
-        "db.transaction" => validate_db_transaction(input, options),
+        "db.query.transaction" => validate_db_transaction(input, options),
         _ => Ok(()),
     }
 }
@@ -3028,6 +3028,59 @@ fn validate_db_transaction(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn database_sql_is_one_plain_statement() {
+        for (kind, sql) in [
+            ("read", "select $$a$$"),
+            ("read", "with x as (select 1 as v) select v from x"),
+            (
+                "read",
+                "select id from t where note = 'release' order by release",
+            ),
+            (
+                "write",
+                "insert into t (id) values (1) on conflict do nothing",
+            ),
+            ("any", "delete from t"),
+        ] {
+            assert_eq!(validate_db_sql(sql, 0, kind), Ok(()), "{sql}");
+        }
+        for (kind, sql, problem) in [
+            ("read", "select 1; drop table t", "no semicolon"),
+            ("read", "select 1 -- x", "comments are not allowed"),
+            ("read", "select dblink_exec('c', 'drop table t')", "DROP"),
+            (
+                "read",
+                "with x as (delete from t returning id) select id from x",
+                "DELETE",
+            ),
+            (
+                "write",
+                "with x as (select 1) insert into t select 1",
+                "only accepts INSERT",
+            ),
+            (
+                "write",
+                "insert into t values ('drop' || ' table t')",
+                "DROP",
+            ),
+            ("any", "vacuum full", "VACUUM"),
+            ("read", "select $1", "params length"),
+        ] {
+            let refusal = validate_db_sql(sql, 0, kind).unwrap_err();
+            assert!(refusal.contains(problem), "{sql}: {refusal}");
+        }
+        let call = |statement: Value| {
+            let input = json!({ "credential": "db", "statements": [statement] });
+            validate_tool_input_strict("db.query.transaction", input.as_object().unwrap())
+        };
+        assert_eq!(
+            call(json!({ "sql": "delete from t where id = $1", "params": [1] })),
+            Ok(())
+        );
+        assert!(call(json!({ "sql": "drop table t" })).is_err());
+    }
 
     #[test]
     fn validates_builtin_tools_strict_and_partial() {
