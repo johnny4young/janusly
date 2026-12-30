@@ -2520,6 +2520,33 @@ async fn an_mcp_call_needs_an_active_connection_and_valid_input() {
     assert_eq!(output["text"], json!("done"));
     assert_eq!(output["structuredContent"], json!({ "n": 1 }));
     assert_eq!(output["raw"]["content"][0]["text"], json!("done"));
+    assert_eq!(output["content"][0]["text"], json!("done"));
+    assert_eq!(output["isError"], json!(false));
+
+    // What this check does not know, the server decides.
+    for (schema, input) in [
+        (
+            json!({ "type": "object", "additionalProperties": false, "properties": { "id": { "type": "string" } }, "patternProperties": { "^x-": {} } }),
+            json!({ "x-team": "a" }),
+        ),
+        (
+            json!({ "$ref": "#/$defs/call", "required": ["old"], "additionalProperties": false }),
+            json!({ "id": "a" }),
+        ),
+        (
+            json!({ "type": "object", "properties": { "id": { "$ref": "#/$defs/id", "type": "object" } } }),
+            json!({ "id": "a" }),
+        ),
+    ] {
+        sqlx::query("UPDATE mcp_tool_descriptors SET input_schema = $1 WHERE connection_id = (SELECT id FROM mcp_connections WHERE org_id = $2 AND alias = 'active')")
+            .bind(&schema)
+            .bind(&org_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, _, error) = call("active", input).await;
+        assert_eq!(status, "succeeded", "{schema}: {error}");
+    }
 }
 
 #[tokio::test]
@@ -2766,14 +2793,19 @@ async fn a_stdio_server_reports_its_stderr_and_stops_past_the_cap() {
     let quiet = format!(r#"{answer} echo "using $MCP_TOKEN" >&2; {done}"#);
     let noisy =
         format!(r#"{answer} echo "last words" >&2; while :; do echo "$MCP_TOKEN" >&2; done"#);
+    // The answer has no line end: it is read once the server was killed.
+    let late =
+        format!(r#"{answer} printf '%s' "$({done})"; while :; do echo "$MCP_TOKEN" >&2; done"#);
     let _env = EnvSwitch::set("GUARD_STDIO_TOKEN", secret);
     let engine = engine_with_state(&pool);
     let org_id = org("stdio");
     set_org_config(&pool, &org_id, "mcp.clientCommandAllowlist", json!("sh")).await;
     set_org_config(&pool, &org_id, "mcp.stdioMaxStderrBytes", json!(2048)).await;
-    for (alias, script, code) in [
-        ("quiet", &quiet, None),
-        ("noisy", &noisy, Some("mcp_sandbox_stderr_exceeded")),
+    let exceeded = Some("mcp_sandbox_stderr_exceeded");
+    for (alias, script, code, expected) in [
+        ("quiet", &quiet, None, "succeeded"),
+        ("noisy", &noisy, exceeded, "failed"),
+        ("late", &late, exceeded, "succeeded"),
     ] {
         let connection = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO mcp_connections (id, org_id, alias, transport, command, args, status, env_refs) VALUES ($1, $2, $3, 'stdio', 'sh', $4, 'active', $5)")
@@ -2795,15 +2827,7 @@ async fn a_stdio_server_reports_its_stderr_and_stops_past_the_cap() {
         let run_id = start(&pool, &org_id, node, json!([]), "").await;
         run_until_settled(&engine, 5).await;
         let (status, _, error) = step(&pool, &run_id, "call").await;
-        assert_eq!(
-            status,
-            if code.is_none() {
-                "succeeded"
-            } else {
-                "failed"
-            },
-            "{error}"
-        );
+        assert_eq!(status, expected, "{alias}: {error}");
         let completed: Value = sqlx::query_scalar(
             "SELECT payload FROM run_events WHERE run_id = $1 AND type = 'mcp_tool.completed'",
         )

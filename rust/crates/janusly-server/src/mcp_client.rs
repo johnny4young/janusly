@@ -549,7 +549,10 @@ fn discover_stdio_blocking(
     let result = talk(&mut server);
     if server.finish().stderr.exceeded {
         let problem = stderr_problem(limits.stderr_cap);
-        return Err(format!("{STDERR_EXCEEDED}: {problem}"));
+        if result.is_err() {
+            return Err(format!("{STDERR_EXCEEDED}: {problem}"));
+        }
+        tracing::warn!("mcp tools listed, but {problem}");
     }
     result
 }
@@ -930,7 +933,11 @@ pub async fn execute_mcp_tool(
             tool_name: desc.name,
             transport: conn.transport,
             write_side: desc.write_side,
-            sandbox_failure_code: String::new(),
+            sandbox_failure_code: if stderr.exceeded {
+                STDERR_EXCEEDED.to_owned()
+            } else {
+                String::new()
+            },
             stderr_tail: String::new(),
         },
         Err((sandbox_code, err)) => fail(
@@ -945,12 +952,18 @@ pub async fn execute_mcp_tool(
 }
 
 /// Checks the part of JSON Schema a discovered tool uses: required fields,
-/// property types and unknown fields.
+/// property types and unknown fields. A schema that needs more than that, such
+/// as a `$ref`, is left to the server.
 fn tool_input_problem(
     schema: Option<&Value>,
     input: &serde_json::Map<String, Value>,
 ) -> Option<String> {
     let schema = schema?.as_object()?;
+    // Older drafts ignore whatever stands next to a `$ref`.
+    let refers = |schema: &serde_json::Map<String, Value>| schema.contains_key("$ref");
+    if refers(schema) {
+        return None;
+    }
     if schema
         .get("type")
         .and_then(Value::as_str)
@@ -969,6 +982,9 @@ fn tool_input_problem(
         let Some(value) = input.get(key).filter(|value| !value.is_null()) else {
             continue;
         };
+        if property.as_object().is_some_and(refers) {
+            continue;
+        }
         let expected = property.get("type").and_then(Value::as_str).unwrap_or("");
         let matches = match expected {
             "string" => value.is_string(),
@@ -982,7 +998,9 @@ fn tool_input_problem(
             return Some(format!("mcp tool input field {key} must be {expected}"));
         }
     }
-    if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+    if schema.get("additionalProperties") == Some(&Value::Bool(false))
+        && !schema.contains_key("patternProperties")
+    {
         let unknown = input
             .keys()
             .find(|key| !properties.is_some_and(|known| known.contains_key(*key)));
@@ -1004,9 +1022,14 @@ fn tool_error_text(result: &Value) -> String {
 }
 
 /// The object a workflow reads: the first text, the structured content, and the
-/// whole result under `raw`.
+/// whole result under `raw`. The other fields of the result, such as `content`,
+/// keep their place.
 fn normalize_output(result: Value) -> Value {
-    let mut output = json!({ "isError": false });
+    let mut output = match &result {
+        Value::Object(_) => result.clone(),
+        _ => json!({}),
+    };
+    output["isError"] = json!(false);
     if let Some(text) = text_of_content(&result) {
         output["text"] = json!(text);
     }
@@ -1165,21 +1188,19 @@ fn call_tool_stdio_blocking(
     };
     let result = talk(&mut server);
     let end = server.finish();
-    let result = if end.stderr.exceeded {
-        Err((
-            STDERR_EXCEEDED.to_owned(),
-            stderr_problem(limits.stderr_cap),
-        ))
-    } else {
-        result.map_err(|e| {
-            let code = if end.timed_out {
-                "mcp_sandbox_lifetime_exceeded"
-            } else {
-                ""
-            };
-            (code.to_owned(), e)
-        })
-    };
+    // An answer stands whatever the server did next: the tool has run.
+    let result = result.map_err(|e| {
+        if end.stderr.exceeded {
+            let problem = stderr_problem(limits.stderr_cap);
+            return (STDERR_EXCEEDED.to_owned(), problem);
+        }
+        let code = if end.timed_out {
+            "mcp_sandbox_lifetime_exceeded"
+        } else {
+            ""
+        };
+        (code.to_owned(), e)
+    });
     (result, end.stderr)
 }
 
@@ -1216,6 +1237,24 @@ mod tests {
         let mut cursor = Cursor::new(big.into_bytes());
         let err = read_jsonrpc_response_sync(&mut cursor, 1).unwrap_err();
         assert!(err.contains("size limit"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn listed_tools_stand_when_the_server_fills_stderr() {
+        let limits = StdioLimits {
+            lifetime: Duration::from_secs(60),
+            stderr_cap: 1024,
+        };
+        let list = |answer: &str| {
+            let script = format!(
+                r#"read -r a; echo '{{"jsonrpc":"2.0","id":1,"result":{{}}}}'; read -r b; read -r c; printf '%s' '{answer}'; while :; do echo noise >&2; done"#
+            );
+            let args = ["-c".to_owned(), script];
+            discover_stdio_blocking("sh", &args, &HashMap::new(), &limits)
+        };
+        let tools = list(r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read"}]}}"#);
+        assert_eq!(tools.unwrap()[0].name, "read");
+        assert!(list("").unwrap_err().starts_with(STDERR_EXCEEDED));
     }
 
     #[test]
