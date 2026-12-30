@@ -150,6 +150,15 @@ describe('<HomeDecisionDetail /> for a tool approval', () => {
     expect(onOpen).toHaveBeenCalledOnce()
   })
 
+  it('says how to continue when nobody knows who sent the event', async () => {
+    const system = { id: null, kind: 'system' as const, name: null }
+    vi.mocked(api).mockResolvedValue(read({ canDecide: false, approvers: [], excluded: [{ actor: system, reason: 'submitter_unknown' }] }))
+    renderDetail({ item: item('tool_approval') })
+
+    expect(await screen.findByTestId('home-detail-not-yours')).toHaveTextContent('Cancel the run and send the event again as a new one.')
+    expect(screen.queryByTestId('home-detail-excluded')).toBeNull()
+  })
+
   it('says so when the request cannot be read', async () => {
     vi.mocked(api).mockRejectedValue(new Error('offline'))
     renderDetail({ item: item('tool_approval') })

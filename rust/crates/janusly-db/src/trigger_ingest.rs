@@ -173,13 +173,14 @@ pub async fn insert_trigger_event(
     payload_json: &str,
     workflow_rollout_id: Option<&str>,
     workflow_rollout_variant: Option<&str>,
+    submitted_by: &str,
 ) -> Result<u64, sqlx::Error> {
     let res = sqlx::query(
         r#"
         INSERT INTO trigger_events (id, org_id, trigger_type, workflow_id,
                                     workflow_version_id, node_id, status, dedupe_key, payload_json,
-                                    workflow_rollout_id, workflow_rollout_variant)
-        VALUES ($1, $2, $3, $4, $5, $6, 'received', $7, $8::jsonb, $9, $10)
+                                    workflow_rollout_id, workflow_rollout_variant, submitted_by)
+        VALUES ($1, $2, $3, $4, $5, $6, 'received', $7, $8::jsonb, $9, $10, $11)
         ON CONFLICT DO NOTHING
         "#,
     )
@@ -193,6 +194,7 @@ pub async fn insert_trigger_event(
     .bind(payload_json)
     .bind(workflow_rollout_id)
     .bind(workflow_rollout_variant)
+    .bind(submitted_by)
     .execute(pool)
     .await?;
     Ok(res.rows_affected())

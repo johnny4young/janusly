@@ -39,7 +39,8 @@ use crate::routes::publish_requests::decide_publish_request_by_actor;
 use crate::routes::trigger_ingest::read_raw_body_bounded;
 use crate::run_engine::{
     CancelWaitingApprovalError, ResumeRunError, TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED,
-    ToolApprovalError, cancel_waiting_approval, decide_tool_approval, resume_run_as,
+    ToolApprovalError, UNKNOWN_SUBMITTER_CODE, UNKNOWN_SUBMITTER_MESSAGE, cancel_waiting_approval,
+    decide_tool_approval, resume_run_as,
 };
 use crate::{AppState, RequestId};
 
@@ -983,6 +984,15 @@ async fn slack_decide_tool_approval(
                 StatusCode::FORBIDDEN,
                 "tool_approval_self",
                 "You cannot approve your own workflow action",
+                None,
+            ),
+            "",
+        ),
+        Err(ToolApprovalError::UnknownSubmitter) => (
+            OpResult::error(
+                StatusCode::FORBIDDEN,
+                UNKNOWN_SUBMITTER_CODE,
+                UNKNOWN_SUBMITTER_MESSAGE,
                 None,
             ),
             "",

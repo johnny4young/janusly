@@ -3530,6 +3530,7 @@
   "runDecision.notYours.saved_version": "Guardaste la versión que usa esta ejecución, así que no puedes decidirla.",
   "runDecision.notYours.owns_agent": "Creaste el agente que pidió, así que no puedes decidirla.",
   "runDecision.notYours.acted_in_run": "Actuaste en esta ejecución, así que no puedes decidirla.",
+  "runDecision.notYours.submitter_unknown": "No hay registro de quién envió el evento de esta ejecución, así que nadie puede decidirla. Cancela la ejecución y envía el evento otra vez como uno nuevo.",
   "runDecision.excluded.started_run": "inició esta ejecución",
   "runDecision.excluded.saved_version": "guardó la versión que usa esta ejecución",
   "runDecision.excluded.owns_agent": "creó el agente que pidió",

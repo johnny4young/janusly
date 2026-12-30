@@ -33,8 +33,9 @@ use crate::routes::authenticate_and_gate;
 use crate::run_engine::{
     CancelRunError, DraftTestSpec, ResumeRunError, ResumeWorkflowError, StartAdmissionRequest,
     StartFailure, TOOL_APPROVAL_APPROVED, TOOL_APPROVAL_DENIED, ToolApprovalError,
-    admit_and_start_run, cancel_run_with_result, check_rerun_child_decisions, decide_tool_approval,
-    resolve_workflow_version_binding, resume_run_as, resume_workflow, run_snapshot_from_input_json,
+    UNKNOWN_SUBMITTER_CODE, UNKNOWN_SUBMITTER_MESSAGE, admit_and_start_run, cancel_run_with_result,
+    check_rerun_child_decisions, decide_tool_approval, resolve_workflow_version_binding,
+    resume_run_as, resume_workflow, run_snapshot_from_input_json,
 };
 use crate::{AppState, RequestId};
 
@@ -714,6 +715,14 @@ pub async fn post_decide_tool_approval(
                 StatusCode::FORBIDDEN,
                 "tool_approval_self",
                 "You cannot decide a tool call from a run you started",
+                None,
+            ));
+        }
+        Err(ToolApprovalError::UnknownSubmitter) => {
+            return write_unversioned(OpResult::error(
+                StatusCode::FORBIDDEN,
+                UNKNOWN_SUBMITTER_CODE,
+                UNKNOWN_SUBMITTER_MESSAGE,
                 None,
             ));
         }

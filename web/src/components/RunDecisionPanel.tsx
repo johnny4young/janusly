@@ -191,8 +191,14 @@ function Actions({ node, waiting, request, detail, needsYou, userId, canStartRun
   const nodeId = node.nodeId
   if (request) {
     const noEligible = !detail?.canDecide && (detail ? (detail.approvers?.length ?? 1) === 0 : request.eligibleApprovers === 0)
-    if (noEligible) {
-      return <p className="we-run-decision__note" data-testid={`tool-approval-no-eligible-${nodeId}`}>{t('rightPanel.runs.toolApproval.noEligible')}</p>
+    // Without a submitter nobody can decide, even when the approvers are hidden from the viewer.
+    const unknown = detail?.excluded.some(entry => entry.reason === 'submitter_unknown')
+    if (noEligible || unknown) {
+      return (
+        <p className="we-run-decision__note" data-testid={`tool-approval-no-eligible-${nodeId}`}>
+          {t(unknown ? 'runDecision.notYours.submitter_unknown' : 'rightPanel.runs.toolApproval.noEligible')}
+        </p>
+      )
     }
     const requested = Boolean(userId && request.requesterIds.includes(userId))
     const canDecide = canStartRuns && (detail ? detail.canDecide : needsYou ?? !requested)
@@ -334,8 +340,9 @@ function Trail({ request, detail, userId }: { request: ToolApprovalRequest; deta
     : request.eligibleApprovers === null
       ? t('runDecision.trail.waitingForSomeone')
       : t('runDecision.trail.waitingForCount', { count: request.eligibleApprovers })
-  // The viewer's own exclusion is the note under the actions.
+  // The viewer's own exclusion, or a missing submitter, is the note under the actions.
   const excluded = detail.excluded
+    .filter(entry => entry.reason !== 'submitter_unknown')
     .filter(entry => entry.actor.id === null || entry.actor.id !== userId)
     .map(entry => t('runDecision.trail.excludedOne', { name: named(entry.actor), reason: t(`runDecision.excluded.${entry.reason}`) }))
   return (

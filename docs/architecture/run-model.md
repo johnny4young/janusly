@@ -127,7 +127,8 @@ run's completion lock. The request records:
     replay links, plus every subworkflow descendant): form submitters and resumes
     with input (`resume`), a redrive that replaced the document (`fix`), a
     person who created or applied a semantic output replacement (`output`),
-    and a service-token starter (`service`);
+    a service-token starter (`service`), and whoever sent the trigger event
+    the run started from (`submit`, copied from `trigger_events.submitted_by`);
   - in this run and the runs above it: a plain redrive (`redrive`), whose
     re-run steps can feed this call;
   - the creators up the lineage, and everyone an earlier request for the same
@@ -139,7 +140,10 @@ run's completion lock. The request records:
     the author, and the source run's actors count as above.
 
   A service token's user id is a free-form header, so its actions are recorded
-  as `service-token:<suffix>`;
+  as `service-token:<suffix>`. A verified provider webhook records its
+  `system:*` actor: no person sent it. An event stored without a submitter
+  records `system:unknown-submitter`, which bars everyone while a second person
+  is required, because the sender could be anyone;
 - how many members can approve: members who can start runs and are not
   requesters. When none can, the card says so.
 
@@ -151,9 +155,11 @@ reviewed and `approve` or `deny`. It:
 
 - needs `runs.start` and refuses service tokens;
 - refuses the requesters when `approvals.requireSecondPerson` is `true`
-  (default `false`), checked in the decision's conditional update. The
+  (default `false`), checked in the decision's conditional update. When the
+  submitter is unknown the answer is `tool_approval_submitter_unknown`: cancel
+  the run and send the event again as a new one (a new event id). The
   boot gate refuses a database whose earlier baseline still has the table
-  CHECK; recreate it;
+  CHECK or has no `submit` role; recreate it;
 - refuses a stale digest or a request past its decision deadline;
 - serializes concurrent approvers on the run lock, so the first decision wins;
   repeating your own decision is a no-op.

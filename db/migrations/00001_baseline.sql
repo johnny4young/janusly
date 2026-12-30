@@ -1384,7 +1384,8 @@ CREATE TABLE public.trigger_events (
     backfill_claim_token text,
     backfill_claimed_at timestamp with time zone,
     workflow_rollout_id text,
-    workflow_rollout_variant text
+    workflow_rollout_variant text,
+    submitted_by text
 );
 
 
@@ -3679,8 +3680,8 @@ CREATE INDEX tool_approval_requests_run_node_idx ON public.tool_approval_request
 CREATE INDEX tool_approval_requests_org_pending_idx ON public.tool_approval_requests (org_id, created_at)
     WHERE status = 'pending' AND consumed_at IS NULL;
 
--- People who moved a step along: a form submitter or a redriver may not
--- approve the calls that step leads to.
+-- People who moved a step along: a form submitter, a redriver or whoever sent
+-- the event behind the run may not approve the calls that step leads to.
 CREATE TABLE public.run_actors (
     run_id text NOT NULL,
     node_id text NOT NULL,
@@ -3688,7 +3689,7 @@ CREATE TABLE public.run_actors (
     actor text NOT NULL,
     acted_at timestamp with time zone DEFAULT now() NOT NULL,
     PRIMARY KEY (run_id, node_id, role, actor),
-    CONSTRAINT run_actors_role_check CHECK (role IN ('redrive', 'fix', 'resume', 'output', 'service'))
+    CONSTRAINT run_actors_role_check CHECK (role IN ('redrive', 'fix', 'resume', 'output', 'service', 'submit'))
 );
 
 -- An external agent's credential. Only the SHA-256 digest of the token is

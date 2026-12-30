@@ -73,6 +73,16 @@ fn approval_actor_id(ctx: &AuthContext) -> String {
     }
 }
 
+/// Who sent the event. A verified provider webhook carries a system actor and no
+/// token, so nobody submitted it.
+fn submitter_id(ctx: &AuthContext) -> String {
+    if ctx.mode == Mode::ServiceToken && ctx.service_token_suffix.is_empty() {
+        ctx.user_id.clone()
+    } else {
+        approval_actor_id(ctx)
+    }
+}
+
 fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
     headers
         .iter()
@@ -430,6 +440,7 @@ where
             &payload_json,
             rollout_id.as_deref(),
             rollout_variant.as_deref(),
+            &submitter_id(req.auth_ctx),
         )
         .await
         {

@@ -3530,6 +3530,7 @@
   "runDecision.notYours.saved_version": "You saved the version this run uses, so you can't decide it.",
   "runDecision.notYours.owns_agent": "You created the agent that asked, so you can't decide it.",
   "runDecision.notYours.acted_in_run": "You acted in this run, so you can't decide it.",
+  "runDecision.notYours.submitter_unknown": "There is no record of who sent the event behind this run, so nobody can decide it. Cancel the run and send the event again as a new one.",
   "runDecision.excluded.started_run": "started this run",
   "runDecision.excluded.saved_version": "saved the version this run uses",
   "runDecision.excluded.owns_agent": "created the agent that asked",

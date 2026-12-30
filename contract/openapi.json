@@ -6610,7 +6610,8 @@
                     "started_run",
                     "saved_version",
                     "owns_agent",
-                    "acted_in_run"
+                    "acted_in_run",
+                    "submitter_unknown"
                   ],
                   "type": "string"
                 }

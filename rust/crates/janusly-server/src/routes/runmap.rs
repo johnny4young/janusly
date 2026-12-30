@@ -13,9 +13,10 @@ use janusly_core::runmap::{
     ACTOR_AGENT, ACTOR_PERSON, ActorNames, DENIED_ERROR_PATH, DENIED_RUN_FAILS, InboxEntry,
     JANUSLY_AI_ACTOR_ID, MAX_ACTIVITY_ENTRIES, MAX_LANE_EVENTS, MAX_PRIOR_STEPS,
     RUN_ACTIVITY_ASK_ANSWER, RUN_ACTIVITY_MCP_CALL, TOOL_APPROVAL_ON_TIMEOUT, accountable_for,
-    actor_kind_of, approval_tool_name, by_deadline, can_decide, excluded_for_policy,
-    form_resumable, holds_write_lease, is_live_status, is_stuck, lane_step, parse_absolute_instant,
-    parse_day_start, step_timeout, tool_call_write_side, write_lease_view,
+    actor_kind_of, approval_tool_name, barring_requesters, by_deadline, can_decide,
+    excluded_for_policy, form_resumable, holds_write_lease, is_barred_requester, is_live_status,
+    is_stuck, lane_step, parse_absolute_instant, parse_day_start, step_timeout,
+    tool_call_write_side, write_lease_view,
 };
 use janusly_core::wire::format_rfc3339_nano;
 use janusly_db::org_admin::{self as db_org, OrgMemberListRow};
@@ -185,7 +186,7 @@ pub(crate) fn exclude_requesters<'a>(
     }
     deciders
         .iter()
-        .filter(|m| !requesters.iter().any(|r| r == &m.user_id))
+        .filter(|m| !is_barred_requester(requesters, &m.user_id))
         .collect()
 }
 
@@ -844,9 +845,13 @@ async fn needs_you_core(state: &AppState, ctx: &AuthContext, uri: &Uri) -> OpRes
 
     // 1. Run decisions (tool approvals + waiting person steps)
     if permissions.contains("runs.start") && permissions.contains("runs.read") {
-        let exclude = approval_second_person.then_some(ctx.user_id.as_str());
+        let exclude = if approval_second_person {
+            barring_requesters(&ctx.user_id)
+        } else {
+            Vec::new()
+        };
         let Ok(approvals) =
-            db_rm::list_pending_tool_approvals_for_org(pool, &ctx.org_id, exclude).await
+            db_rm::list_pending_tool_approvals_for_org(pool, &ctx.org_id, &exclude).await
         else {
             return OpResult::internal_error();
         };

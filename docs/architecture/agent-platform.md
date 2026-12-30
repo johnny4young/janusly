@@ -571,7 +571,8 @@ audit entries) and answered handoffs, split between the viewer and others.
 approval as an approver reviews it: the parameters masked when the request
 was raised and their digest, `canDecide`, the eligible `approvers` (null
 without `members.read` or in an organization without member rows), the `excluded` people with a reason
-(`started_run`, `saved_version`, `owns_agent`, `acted_in_run`), `ifDenied`
+(`started_run`, `saved_version`, `owns_agent`, `acted_in_run`, or
+`submitter_unknown` when nobody may decide), `ifDenied`
 (`error_path` when the step has an on-error edge, else `run_fails`; a denial
 is never retried), the latest 20 steps the run finished before the request
 with their tool and whether it writes, and the approved and denied counts

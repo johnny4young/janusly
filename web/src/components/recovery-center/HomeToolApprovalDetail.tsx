@@ -68,7 +68,7 @@ function Deciders({ read, userId }: { read: ToolApprovalRead; userId: string | n
   // The viewer first, as "You".
   const ordered = [...approvers].sort((a, b) => Number(b.id === userId) - Number(a.id === userId))
   const names = ordered.map((view) => named(view, userId, t))
-  const excluded = read.excluded.filter((entry) => entry.actor.id === null || entry.actor.id !== userId)
+  const excluded = read.excluded.filter((entry) => entry.reason !== 'submitter_unknown' && (entry.actor.id === null || entry.actor.id !== userId))
   return (
     <>
       {ordered.length > 0 ? (
@@ -196,7 +196,8 @@ export function HomeToolApprovalDetail({ item, userId, open }: { item: ToolAppro
     setRefresh((count) => count + 1)
   }
 
-  const self = read?.excluded.find((entry) => entry.actor.id !== null && entry.actor.id === userId)
+  const barred = read?.excluded.find((entry) => entry.reason === 'submitter_unknown')
+    ?? read?.excluded.find((entry) => entry.actor.id !== null && entry.actor.id === userId)
   const actions = !read ? (
     <DecisionActions
       approve={{ label: t('home.detail.approve'), onClick: () => undefined, disabled: true, testId: 'home-detail-approve' }}
@@ -215,7 +216,7 @@ export function HomeToolApprovalDetail({ item, userId, open }: { item: ToolAppro
       note={t('home.detail.firstWins')}
     />
   ) : (
-    <DecisionActions open={open} note={<span data-testid="home-detail-not-yours">{t(`runDecision.notYours.${self?.reason ?? 'default'}`)}</span>} />
+    <DecisionActions open={open} note={<span data-testid="home-detail-not-yours">{t(`runDecision.notYours.${barred?.reason ?? 'default'}`)}</span>} />
   )
 
   return (

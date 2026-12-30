@@ -475,7 +475,7 @@ pub async fn list_run_activity(
 pub async fn list_pending_tool_approvals_for_org(
     pool: &PgPool,
     org_id: &str,
-    exclude_viewer: Option<&str>,
+    exclude_requesters: &[String],
 ) -> Result<Vec<PendingToolApprovalRow>, sqlx::Error> {
     sqlx::query_as::<_, PendingToolApprovalRow>(
         r#"
@@ -488,7 +488,7 @@ pub async fn list_pending_tool_approvals_for_org(
         JOIN runs r ON r.id = t.run_id AND r.org_id = t.org_id
         LEFT JOIN workflows w ON w.org_id = r.org_id AND w.id = r.workflow_id
         WHERE t.org_id = $1 AND t.status = 'pending' AND t.consumed_at IS NULL AND t.expires_at > now()
-          AND ($2::text IS NULL OR $2::text <> ALL (t.requester_ids))
+          AND NOT t.requester_ids && $2::text[]
           AND r.status = 'running' AND r.replay_mode IS NULL
           AND EXISTS (SELECT 1 FROM run_nodes rn WHERE rn.org_id = t.org_id AND rn.run_id = t.run_id AND rn.node_id = t.node_id
                       AND rn.status = 'waiting' AND rn.state_json #>> '{waiting,kind}' = 'tool_approval')
@@ -497,7 +497,7 @@ pub async fn list_pending_tool_approvals_for_org(
         "#,
     )
     .bind(org_id)
-    .bind(exclude_viewer)
+    .bind(exclude_requesters)
     .fetch_all(pool)
     .await
 }

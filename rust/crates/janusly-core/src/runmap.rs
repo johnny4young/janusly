@@ -33,6 +33,11 @@ pub const EXCLUDED_STARTED_RUN: &str = "started_run";
 pub const EXCLUDED_SAVED_VERSION: &str = "saved_version";
 pub const EXCLUDED_OWNS_AGENT: &str = "owns_agent";
 pub const EXCLUDED_ACTED_IN_RUN: &str = "acted_in_run";
+pub const EXCLUDED_SUBMITTER_UNKNOWN: &str = "submitter_unknown";
+
+/// Stands for an event submitter nobody recorded. It could be anyone, so while
+/// a second person is required it bars every approver.
+pub const UNKNOWN_SUBMITTER_ACTOR_ID: &str = "system:unknown-submitter";
 
 pub const WRITE_ATTEMPTS_PER_EXECUTION: i32 = 1;
 pub const STUCK_FACTOR: f64 = 3.0;
@@ -268,6 +273,16 @@ pub fn is_stuck(elapsed_ms: i64, median_ms: Option<f64>) -> bool {
     }
 }
 
+/// The requester ids that keep `user` from deciding when a second person is required.
+pub fn barring_requesters(user: &str) -> Vec<String> {
+    vec![user.to_owned(), UNKNOWN_SUBMITTER_ACTOR_ID.to_owned()]
+}
+
+pub fn is_barred_requester(requesters: &[String], user: &str) -> bool {
+    let barring = barring_requesters(user);
+    requesters.iter().any(|r| barring.contains(r))
+}
+
 pub fn can_decide(
     kind: &str,
     permissions: &HashSet<String>,
@@ -281,7 +296,7 @@ pub fn can_decide(
     match kind {
         "approval" | "human_form" => true,
         TOOL_APPROVAL_KIND => match requesters {
-            Some(reqs) => !require_second_person || !reqs.iter().any(|r| r == viewer),
+            Some(reqs) => !require_second_person || !is_barred_requester(reqs, viewer),
             None => false,
         },
         _ => false,
@@ -482,6 +497,9 @@ pub fn excluded_for_policy(
     let owners: HashSet<&str> = creators.values().map(String::as_str).collect();
     let mut out = Vec::new();
     for id in requester_ids {
+        if id == UNKNOWN_SUBMITTER_ACTOR_ID {
+            out.push(json!({ "actor": names.actor(id), "reason": EXCLUDED_SUBMITTER_UNKNOWN }));
+        }
         if actor_kind_of(id) != ACTOR_PERSON {
             continue;
         }

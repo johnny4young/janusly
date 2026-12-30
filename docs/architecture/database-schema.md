@@ -6,7 +6,9 @@ Janusly supports PostgreSQL 18 only. The complete fresh-install schema lives in
 `janusly_schema_version`.
 
 The runtime does not upgrade databases created by another schema generation.
-Startup checks schema completeness before opening public listeners. Running
+Startup checks schema completeness before opening public listeners: every
+baseline has the same version number, so it reads the required tables, columns
+and constraints and refuses a database from another baseline. Running
 `janusly migrate` twice is safe.
 Migration and startup schema inspection (`rust/crates/janusly-server/src/migrate.rs`)
 accept the runtime PostgreSQL URL and run on a single-connection SQLx pool under
@@ -73,6 +75,13 @@ history. The unique key plus a shared transaction advisory lock serializes
 create, accept, and revoke. Reactivating an accepted or revoked invitation
 replaces its opaque id and resets it to pending; audit rows retain prior
 transitions.
+
+`trigger_events.submitted_by` is who sent the event, from the authenticated
+request: a user, an `agent:*` client, `service-token:<suffix>`, or a `system:*`
+actor for a verified provider webhook. `NULL` means unknown. Like
+`runs.created_by` it can name a person: it is deleted with its row by run
+retention, the event list does not return it, and the approval requests of its
+run name it among the requesters.
 
 ## Tenant columns on run rows
 

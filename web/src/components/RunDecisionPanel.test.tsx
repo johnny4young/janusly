@@ -148,6 +148,16 @@ describe('<RunDecisionPanel />', () => {
     expect(screen.getByTestId('run-decision-deciders')).not.toHaveTextContent('not you')
   })
 
+  it('says how to continue when nobody knows who sent the event', async () => {
+    const system = { id: null, kind: 'system' as const, name: null }
+    serve(decision({ canDecide: false, approvers: null, excluded: [{ actor: system, reason: 'submitter_unknown' }] }))
+    renderPanel()
+
+    expect(await screen.findByTestId('tool-approval-no-eligible-refund')).toHaveTextContent('Cancel the run and send the event again as a new one.')
+    expect(screen.queryByTestId('tool-approval-approve-refund')).not.toBeInTheDocument()
+    expect(screen.getByTestId('run-decision-deciders')).not.toHaveTextContent('submitter_unknown')
+  })
+
   it('lets a requester decide from the run map when the org allows self-approval and the read fails', async () => {
     serve(new Error('offline'))
     const onApproveNode = renderPanel({ userId: 'marco' })

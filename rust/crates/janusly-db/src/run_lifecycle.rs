@@ -244,24 +244,28 @@ pub async fn record_run_actor_tx(
     Ok(())
 }
 
+/// Returns who submitted the claimed event, or `None` when another start owns it.
+/// A row without a submitter answers `unknown_submitter`.
 pub async fn claim_trigger_event_start_tx(
     conn: &mut PgConnection,
     org_id: &str,
     event_id: &str,
     run_id: &str,
-) -> Result<u64, sqlx::Error> {
-    let res = sqlx::query(
+    unknown_submitter: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
         "UPDATE trigger_events \
          SET status = 'started', run_id = $3, skipped_reason = NULL, \
              backfill_claim_token = NULL, backfill_claimed_at = NULL \
-         WHERE org_id = $1 AND id = $2 AND status IN ('received', 'buffered') AND run_id IS NULL",
+         WHERE org_id = $1 AND id = $2 AND status IN ('received', 'buffered') AND run_id IS NULL \
+         RETURNING coalesce(nullif(submitted_by, ''), $4::text)",
     )
     .bind(org_id)
     .bind(event_id)
     .bind(run_id)
-    .execute(conn)
-    .await?;
-    Ok(res.rows_affected())
+    .bind(unknown_submitter)
+    .fetch_optional(conn)
+    .await
 }
 
 pub struct NewRunNodeRow {
@@ -529,7 +533,7 @@ pub async fn decide_tool_approval_tx(
     status: &str,
     actor: &str,
     params_digest: &str,
-    require_second_person: bool,
+    exclude_requesters: &[String],
 ) -> Result<u64, sqlx::Error> {
     let res = sqlx::query(
         "UPDATE tool_approval_requests \
@@ -537,14 +541,14 @@ pub async fn decide_tool_approval_tx(
          WHERE id = $1 AND org_id = $2 \
            AND status = 'pending' AND consumed_at IS NULL AND expires_at > now() \
            AND params_digest = $5 \
-           AND (NOT $6::boolean OR $4::text <> ALL (requester_ids))",
+           AND NOT requester_ids && $6::text[]",
     )
     .bind(id)
     .bind(org_id)
     .bind(status)
     .bind(actor)
     .bind(params_digest)
-    .bind(require_second_person)
+    .bind(exclude_requesters)
     .execute(conn)
     .await?;
     Ok(res.rows_affected())

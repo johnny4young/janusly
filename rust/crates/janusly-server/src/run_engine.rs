@@ -11,6 +11,7 @@ use janusly_core::orgconfig::{
     APPROVALS_REQUIRE_SECOND_PERSON_KEY, get_definition, resolve_one, scrub_secret_shapes,
 };
 use janusly_core::rbac::Mode;
+use janusly_core::runmap::{UNKNOWN_SUBMITTER_ACTOR_ID, barring_requesters, is_barred_requester};
 use janusly_core::runstart::{
     CODE_ADHOC_DISABLED, CODE_CIRCUIT_PAUSED, CODE_IDEMPOTENCY_MISMATCH, CODE_NOT_PRODUCTION_READY,
     CODE_UPSTREAM_DEGRADED, CODE_VALIDATION_FAILED, CODE_VERSION_MISMATCH, CODE_WORKFLOW_PAUSED,
@@ -533,17 +534,19 @@ pub async fn start_run(pool: &PgPool, input: RawStartInput<'_>) -> Result<String
     }
 
     if !input.trigger_event_id.is_empty() {
-        let claimed = db_rl::claim_trigger_event_start_tx(
+        let submitter = db_rl::claim_trigger_event_start_tx(
             &mut tx,
             input.org_id,
             input.trigger_event_id,
             &run_id,
+            UNKNOWN_SUBMITTER_ACTOR_ID,
         )
         .await
-        .map_err(|_| RawStartError::Internal)?;
-        if claimed == 0 {
-            return Err(RawStartError::TriggerEventConflict);
-        }
+        .map_err(|_| RawStartError::Internal)?
+        .ok_or(RawStartError::TriggerEventConflict)?;
+        db_rl::record_run_actor_tx(&mut tx, &run_id, "", "submit", &submitter)
+            .await
+            .map_err(|_| RawStartError::Internal)?;
     }
 
     let published_at = Utc::now();
@@ -1132,9 +1135,13 @@ pub async fn cancel_waiting_approval(
 
 /* --------------------- Tool Approval Decision ----------------------------- */
 
+pub const UNKNOWN_SUBMITTER_CODE: &str = "tool_approval_submitter_unknown";
+pub const UNKNOWN_SUBMITTER_MESSAGE: &str = "Janusly has no record of who sent the event behind this run, so nobody can decide it while a second person is required. Cancel the run and send the event again as a new one.";
+
 pub enum ToolApprovalError {
     NotFound,
     SelfApproval,
+    UnknownSubmitter,
     Stale,
     Conflict,
     Internal,
@@ -1175,8 +1182,16 @@ pub async fn decide_tool_approval(
     let require_second_person = load_approvals_require_second_person_tx(&mut tx, org_id)
         .await
         .map_err(|_| ToolApprovalError::Internal)?;
+    let excluded = if require_second_person {
+        barring_requesters(actor)
+    } else {
+        Vec::new()
+    };
     if require_second_person && row.requester_ids.iter().any(|r| r == actor) {
         return Err(ToolApprovalError::SelfApproval);
+    }
+    if require_second_person && is_barred_requester(&row.requester_ids, actor) {
+        return Err(ToolApprovalError::UnknownSubmitter);
     }
     if row.status == status && row.decided_by.as_deref() == Some(actor) {
         return Ok((row, true));
@@ -1192,7 +1207,7 @@ pub async fn decide_tool_approval(
         status,
         actor,
         params_digest,
-        require_second_person,
+        &excluded,
     )
     .await
     .map_err(|_| ToolApprovalError::Internal)?;

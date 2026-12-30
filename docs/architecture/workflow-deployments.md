@@ -96,7 +96,8 @@ oldest first in pages of 50. In the response and its audit row, `discarded` is
 the part of `failed` that will never be retried. An upstream pause lifts automatically only once
 every enabled subscribed source is healthy, and the background upstream sweep
 drains buffered trigger events across active workflows in bounded pages with
-round-robin fairness. Before draining, the sweep pauses any active workflow
+round-robin fairness. The run keeps the operator or `system:upstream-health` as
+its starter, and whoever sent the event counts as a requester of its approvals. Before draining, the sweep pauses any active workflow
 that watches a degraded source, such as one that subscribed mid-outage. An
 enabled `http_probe` whose last answer is a failure below its threshold, or that
 has not answered since it was created, re-enabled or pointed at a new target,

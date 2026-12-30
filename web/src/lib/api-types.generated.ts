@@ -1487,7 +1487,7 @@ export type ToolApprovalDecision = {
   }
   "excluded": ({
     "actor": DecisionActor
-    "reason": "started_run" | "saved_version" | "owns_agent" | "acted_in_run"
+    "reason": "started_run" | "saved_version" | "owns_agent" | "acted_in_run" | "submitter_unknown"
   })[]
   "ifDenied": "error_path" | "run_fails"
   "priorSteps": {
