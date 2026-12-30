@@ -669,33 +669,99 @@ fn is_deferred_path(expr: &str, deferred_roots: &[&str]) -> bool {
 }
 
 pub fn redact_values(value: &Value, secrets: &[String]) -> Value {
-    let mut secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
-    secrets.retain(|secret| !secret.is_empty());
-    // Longest first, so a part never leaves the rest of its whole behind.
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    redact_sorted(value, &secrets)
+    redact_strings(value, &known_secrets(secrets))
 }
 
-fn redact_sorted(value: &Value, secrets: &[&str]) -> Value {
+fn known_secrets(secrets: &[String]) -> Vec<&str> {
+    let known = secrets.iter().map(String::as_str);
+    known.filter(|secret| !secret.is_empty()).collect()
+}
+
+/// Masks every stretch of `text` that a secret covers. Secrets that overlap
+/// share one mask, so none leaves its rest behind.
+///
+/// `cut_off` says that more text followed: an end that begins a secret is
+/// masked too, from `MIN_REDACTED_LENGTH` bytes on.
+fn redact_ranges(text: &str, secrets: &[&str], cut_off: bool) -> String {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for secret in secrets {
+        let step = secret.chars().next().map_or(1, char::len_utf8);
+        let mut from = 0;
+        while let Some(found) = text[from..].find(secret) {
+            let start = from + found;
+            ranges.push((start, start + secret.len()));
+            from = start + step;
+        }
+        if cut_off {
+            // A cut inside a character decodes as one replacement character.
+            let whole = text.strip_suffix('\u{FFFD}').unwrap_or(text);
+            let begins =
+                |size: &usize| secret.is_char_boundary(*size) && whole.ends_with(&secret[..*size]);
+            let longest = whole.len().min(secret.len() - 1);
+            if let Some(size) = (MIN_REDACTED_LENGTH..=longest).rev().find(begins) {
+                ranges.push((whole.len() - size, text.len()));
+            }
+        }
+    }
+    ranges.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut shown = 0;
+    let mut ranges = ranges.into_iter().peekable();
+    while let Some((start, mut end)) = ranges.next() {
+        while let Some((_, next_end)) = ranges.next_if(|(next, _)| *next < end) {
+            end = end.max(next_end);
+        }
+        out.push_str(&text[shown..start]);
+        out.push_str("[redacted]");
+        shown = end;
+    }
+    out.push_str(&text[shown..]);
+    out
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TextLimit {
+    Bytes(usize),
+    Chars(usize),
+}
+
+/// The one way to shorten text from outside: masks the secrets first, because
+/// the part of one that a cut leaves behind can no longer be recognized.
+/// `scrub` runs in between, for secrets known only by their shape. The flag
+/// says whether anything was cut.
+pub fn redact_then_cut(
+    text: &str,
+    secrets: &[String],
+    cut_off: bool,
+    scrub: impl Fn(&str) -> String,
+    limit: TextLimit,
+) -> (String, bool) {
+    let mut safe = scrub(&redact_ranges(text, &known_secrets(secrets), cut_off));
+    let end = match limit {
+        TextLimit::Bytes(max) if safe.len() > max => safe.floor_char_boundary(max),
+        TextLimit::Bytes(_) => safe.len(),
+        TextLimit::Chars(max) => {
+            let next = safe.char_indices().nth(max);
+            next.map_or(safe.len(), |(at, _)| at)
+        }
+    };
+    let cut = end < safe.len();
+    safe.truncate(end);
+    (safe, cut)
+}
+
+fn redact_strings(value: &Value, secrets: &[&str]) -> Value {
     if secrets.is_empty() {
         return value.clone();
     }
     match value {
-        Value::String(s) => {
-            let mut out = s.clone();
-            for secret in secrets {
-                if out.contains(secret) {
-                    out = out.replace(secret, "[redacted]");
-                }
-            }
-            Value::String(out)
-        }
+        Value::String(s) => Value::String(redact_ranges(s, secrets, false)),
         Value::Array(items) => {
-            Value::Array(items.iter().map(|v| redact_sorted(v, secrets)).collect())
+            Value::Array(items.iter().map(|v| redact_strings(v, secrets)).collect())
         }
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(k, v)| (k.clone(), redact_sorted(v, secrets)))
+                .map(|(k, v)| (k.clone(), redact_strings(v, secrets)))
                 .collect(),
         ),
         other => other.clone(),
@@ -1710,6 +1776,50 @@ fn tool_time_window(input: &Map<String, Value>) -> Result<Value, ExecError> {
 mod tests {
     use super::*;
     use crate::workflow::parse_workflow;
+
+    #[test]
+    fn a_cut_never_shows_part_of_a_secret() {
+        let secrets = ["key-ñandú-99", "key-ñandú-99-long-form", "99-tail-7"].map(str::to_owned);
+        for secret in &secrets {
+            for before in 0..60 {
+                let text = format!("{}é{secret}é rest", "x".repeat(before));
+                for limit in [TextLimit::Bytes(50), TextLimit::Chars(50)] {
+                    let (short, _) = redact_then_cut(&text, &secrets, false, str::to_owned, limit);
+                    assert!(
+                        !short.contains("key-") && !short.contains("tail"),
+                        "{short}"
+                    );
+                    assert!(short.len() <= 52 && short.starts_with(&"x".repeat(before.min(50))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_end_that_begins_a_secret_is_masked_only_when_more_text_followed() {
+        let secrets = ["key-ñandú-99", "abcdkey-"].map(str::to_owned);
+        let end = |bytes: &[u8], cut_off| {
+            let text = String::from_utf8_lossy(bytes);
+            redact_then_cut(
+                &text,
+                &secrets,
+                cut_off,
+                str::to_owned,
+                TextLimit::Bytes(99),
+            )
+            .0
+        };
+        let full = "a key-ñandú-99".as_bytes();
+        for size in 6..full.len() {
+            assert_eq!(end(&full[..size], true), "a [redacted]", "{size}");
+        }
+        assert_eq!(end(b"a key-", false), "a key-");
+        // Too short to tell apart from an ordinary ending.
+        assert_eq!(end(b"monkey", true), "monkey");
+        // Two secrets that share text leave nothing of either behind.
+        assert_eq!(end("abcdkey-ñandú-99".as_bytes(), false), "[redacted]");
+        assert_eq!(end(b"abcdkey-", true), "[redacted]");
+    }
 
     #[test]
     fn readiness_handles_normal_skipped_and_on_error_edges() {

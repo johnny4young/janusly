@@ -412,6 +412,8 @@ pub async fn execute_ai_node(
     } else {
         inline_prompt.clone()
     };
+    // Every fallback shows a shortened prompt, so its secrets go first.
+    prompt = redact_string(&prompt, redacted_values);
     if let Some(ref_val) = config.get("promptRef") {
         let Some(ref_obj) = ref_val.as_object() else {
             return build_ai_fallback(

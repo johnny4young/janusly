@@ -10,7 +10,7 @@ use janusly_core::ai::{redact_sensitive_keys, safe_persist_payload};
 use janusly_core::config::ReaperConfig;
 use janusly_core::dag_exec::{
     AuthoredExpressions, ExecError, MAX_RECORDED_UNRESOLVED_PATHS, MIN_REDACTED_LENGTH,
-    RenderOptions, RouterPlan, SecondPass, WaitingSignal, deps_doomed, deps_satisfied,
+    RenderOptions, RouterPlan, SecondPass, TextLimit, WaitingSignal, deps_doomed, deps_satisfied,
     execute_approval_config, execute_human_form_config, execute_pure_builtin_tool,
     execute_router_deterministic, execute_wait_until_config, format_millis_z, is_open_node_status,
     materialize_approval_waiting_metadata, node_failure_handled, parse_retry_policy, redact_values,
@@ -1323,8 +1323,9 @@ impl DagEngine {
         let max_bytes = bound("maxResponseBytes", 1).clamp(1, 64 * 1_048_576) as usize;
         let max_redirects = bound("maxRedirects", 2).min(20) as usize;
         let streamed = config.get("bodyMode").and_then(Value::as_str) == Some("stream");
-        let preview_bytes =
-            streamed.then(|| bound("streamPreviewBytes", 3).clamp(1_024, 1_048_576) as usize);
+        let preview_bytes = bound("streamPreviewBytes", 3).clamp(1_024, 1_048_576) as usize;
+        // A secret that crosses the end of the preview must be seen whole.
+        let kept_bytes = preview_bytes + scope.longest_secret().saturating_sub(1);
 
         // Once sent, a mutating request may have been applied whatever comes back.
         let dispatched = Arc::new(AtomicBool::new(false));
@@ -1342,7 +1343,7 @@ impl DagEngine {
                 max_redirects: Some(max_redirects),
                 disable_redirects: max_redirects == 0,
                 discard_body: false,
-                preview_bytes,
+                preview_bytes: streamed.then_some(kept_bytes),
                 extra_sensitive_headers,
                 dispatched: Some(dispatched.clone()),
             },
@@ -1358,8 +1359,10 @@ impl DagEngine {
         })?;
 
         let body_text = resp.body;
+        let cut_off = resp.total_bytes > resp.body_bytes.len();
         if !(200..300).contains(&resp.status_code) {
-            let preview: String = scope.redact_text(&body_text).chars().take(500).collect();
+            let limit = TextLimit::Chars(500);
+            let (preview, _) = scope.redact_then_cut(&body_text, cut_off, str::to_owned, limit);
             let mut details = json!({ "statusCode": resp.status_code, "body": preview });
             if write_side && resp.method_changed {
                 details["effectOutcome"] = json!("unknown");
@@ -1375,13 +1378,15 @@ impl DagEngine {
 
         // A preview may stop in the middle of a document, so it is never parsed.
         if streamed {
+            let limit = TextLimit::Bytes(preview_bytes);
+            let (preview, _) = scope.redact_then_cut(&body_text, cut_off, str::to_owned, limit);
             return Ok(json!({
                 "statusCode": resp.status_code,
                 "ok": true,
-                "body": body_text,
+                "body": preview,
                 "streamed": true,
                 "streamedBytes": resp.total_bytes,
-                "streamTruncated": resp.total_bytes > resp.body_bytes.len(),
+                "streamTruncated": resp.total_bytes > preview_bytes,
             }));
         }
 

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use http::Method;
+use janusly_core::dag_exec::TextLimit;
 use janusly_core::orgconfig::{
     TOOL_APPROVAL_POLICY_KEY, get_definition, parse_tool_approval_policy, resolve_one,
 };
@@ -92,16 +93,12 @@ pub fn sign_webhook_payload(secret: &str, body: &str, unix_seconds: i64) -> Stri
     )
 }
 
-fn truncate_body(body: &str) -> String {
-    if body.len() > 200 {
-        let mut cut = 200;
-        while cut > 0 && !body.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        format!("{}…", &body[..cut])
-    } else {
-        body.to_owned()
+fn short_body(body: &str, scope: &ExecScope) -> String {
+    let (mut text, cut) = scope.redact_then_cut(body, false, str::to_owned, TextLimit::Bytes(200));
+    if cut {
+        text.push('…');
     }
+    text
 }
 
 async fn load_tool_approval_policy(
@@ -507,7 +504,7 @@ async fn execute_slack_post(
             let msg = format!(
                 "slack responded {}: {}",
                 res.status_code,
-                truncate_body(&scope.redact_text(&res.body))
+                short_body(&res.body, scope)
             );
             let ms = latency();
             record_tool_usage(
@@ -898,7 +895,7 @@ async fn execute_webhook_send(
                 let msg = format!(
                     "webhook responded {}: {}",
                     res.status_code,
-                    truncate_body(&scope.redact_text(&res.body))
+                    short_body(&res.body, scope)
                 );
                 record_tool_usage(
                     pool,

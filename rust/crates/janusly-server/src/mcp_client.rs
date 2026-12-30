@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use http::Method;
+use janusly_core::dag_exec::TextLimit;
 use janusly_core::evidence::scrub_guidance_secrets;
 use janusly_core::grammar::is_sensitive_key;
 use janusly_core::hookwire::{
@@ -45,12 +46,11 @@ pub struct DiscoveryResult {
     pub error: String,
 }
 
-fn truncate_error(value: &str) -> String {
-    let scrubbed = scrub_secret_shapes(value);
-    if scrubbed.chars().count() <= ERROR_TEXT_MAX_RUNES {
-        return scrubbed;
-    }
-    scrubbed.chars().take(ERROR_TEXT_MAX_RUNES).collect()
+fn short_error(value: &str, scope: &ExecScope) -> String {
+    let limit = TextLimit::Chars(ERROR_TEXT_MAX_RUNES);
+    scope
+        .redact_then_cut(value, false, scrub_secret_shapes, limit)
+        .0
 }
 
 pub fn allow_private_mcp_urls() -> bool {
@@ -207,7 +207,7 @@ pub async fn run_discovery(pool: &PgPool, org_id: &str, alias: &str) -> Discover
     {
         Ok(Ok(tools)) => tools,
         Ok(Err(err)) => {
-            let reason = truncate_error(&scope.redact_text(&err));
+            let reason = short_error(&err, &scope);
             set_connection_status(pool, &connection, "failed", &reason).await;
             return DiscoveryResult {
                 ok: false,
@@ -470,15 +470,15 @@ struct CapturedStderr {
 }
 
 impl CapturedStderr {
-    /// The text a person may read. A cut could split a secret and hide it from
-    /// the redaction, so a full capture ends at its last whole line.
-    fn text(&self) -> String {
+    /// Its last characters, for a person. The capture is redacted whole, so
+    /// neither end shows part of a secret.
+    fn tail(&self, scope: &ExecScope) -> String {
         let text = String::from_utf8_lossy(&self.bytes);
-        match text.rfind('\n') {
-            Some(end) if self.exceeded => text[..end].to_owned(),
-            None if self.exceeded => String::new(),
-            _ => text.into_owned(),
-        }
+        let scrub = |text: &str| scrub_guidance_secrets(&scrub_secret_shapes(text));
+        let whole = TextLimit::Bytes(usize::MAX);
+        let (text, _) = scope.redact_then_cut(&text, self.exceeded, scrub, whole);
+        let skip = text.chars().count().saturating_sub(STDERR_TAIL_CHARS);
+        text.chars().skip(skip).collect()
     }
 }
 
@@ -536,13 +536,6 @@ impl StderrCapture {
         let captured = self.captured.lock();
         captured.unwrap_or_else(PoisonError::into_inner).clone()
     }
-}
-
-/// Redacts the whole text first, so the cut never leaves half a secret.
-fn stderr_tail_for(text: &str, scope: &ExecScope) -> String {
-    let text = scrub_guidance_secrets(&scrub_secret_shapes(&scope.redact_text(text)));
-    let skip = text.chars().count().saturating_sub(STDERR_TAIL_CHARS);
-    text.chars().skip(skip).collect()
 }
 
 async fn discover_stdio(
@@ -996,7 +989,14 @@ pub async fn execute_mcp_tool(
 
     let resolved_env = match resolve_connection_env_refs(&conn, scope) {
         Ok(env) => env,
-        Err(err) => return fail(&conn.transport, desc.write_side, "", truncate_error(&err)),
+        Err(err) => {
+            return fail(
+                &conn.transport,
+                desc.write_side,
+                "",
+                short_error(&err, scope),
+            );
+        }
     };
 
     if let Some(limiter) = state.and_then(|s| s.limiter.as_ref()) {
@@ -1024,7 +1024,7 @@ pub async fn execute_mcp_tool(
     };
 
     let write_scope = desc.write_side.then_some(scope);
-    let mut stderr = String::new();
+    let mut stderr = CapturedStderr::default();
     let call_res = match conn.transport.as_str() {
         "http" | "streamable_http" | "sse" => {
             call_tool_http(
@@ -1072,10 +1072,10 @@ pub async fn execute_mcp_tool(
             &conn.transport,
             desc.write_side,
             &sandbox_code,
-            truncate_error(&scope.redact_text(&err)),
+            short_error(&err, scope),
         ),
     };
-    envelope.stderr_tail = stderr_tail_for(&stderr, scope);
+    envelope.stderr_tail = stderr.tail(scope);
     envelope
 }
 
@@ -1211,7 +1211,7 @@ async fn call_tool_stdio(
     input: &serde_json::Map<String, Value>,
     resolved_env: &HashMap<String, String>,
     timeout_ms: u64,
-    stderr_tail: &mut String,
+    captured: &mut CapturedStderr,
 ) -> Result<Value, (String, String)> {
     let command = conn.command.as_deref().unwrap_or("").to_owned();
     if command.is_empty() {
@@ -1249,7 +1249,7 @@ async fn call_tool_stdio(
     })
     .await;
     let (result, stderr) = call.map_err(|e| (String::new(), format!("stdio task failed: {e}")))?;
-    *stderr_tail = stderr;
+    *captured = stderr;
     result
 }
 
@@ -1260,8 +1260,8 @@ fn call_tool_stdio_blocking(
     tool_name: &str,
     input: &Value,
     (lifetime_ms, stderr_cap): (u64, usize),
-) -> (Result<Value, (String, String)>, String) {
-    let unstarted = |error: String| (Err((String::new(), error)), String::new());
+) -> (Result<Value, (String, String)>, CapturedStderr) {
+    let unstarted = |error: String| (Err((String::new(), error)), CapturedStderr::default());
     let temp_dir = std::env::temp_dir().join(format!("janusly-mcp-call-{}", Uuid::new_v4()));
     if let Err(e) = std::fs::create_dir_all(&temp_dir) {
         return unstarted(format!("tempdir failed: {e}"));
@@ -1388,7 +1388,7 @@ fn call_tool_stdio_blocking(
             }
         })
     };
-    (result, stderr.text())
+    (result, stderr)
 }
 
 #[cfg(test)]

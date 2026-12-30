@@ -2697,3 +2697,73 @@ async fn a_stdio_server_reports_its_stderr_and_stops_past_the_cap() {
         assert!(tail.len() <= 1024, "{}", tail.len());
     }
 }
+
+/// Answers with the body in two writes, split at the given byte.
+async fn split_body_stub(status: u16, body: String, split: usize) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let head = format!(
+                "HTTP/1.1 {status} Stub\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&body.as_bytes()[..split]).await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let _ = socket.write_all(&body.as_bytes()[split..]).await;
+        }
+    });
+    base
+}
+
+#[tokio::test]
+async fn a_secret_across_the_end_of_a_preview_is_not_shown() {
+    let _guard = DB_QUEUE_LOCK.lock().await;
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    allow_loopback_http();
+    let engine = engine_with_state(&pool);
+    let org_id = org("preview");
+    let secret = "echoed-value-0123456789";
+    seed_credential(&pool, &org_id, "api", "http_bearer", secret).await;
+    let auth = json!({ "type": "bearer", "credential": "api" });
+    for before in [1000, 1001, 1002, 1012, 1019, 1022, 1023, 1024] {
+        // The filler ends in a two-byte character, right before the secret.
+        let filler = format!("{}é", "x".repeat(before - 2));
+        let body = format!("{filler}{secret}{}", "y".repeat(4000));
+        let url = split_body_stub(200, body.clone(), before + 7).await;
+        let node = json!([{ "id": "call", "type": "http", "config": {
+            "url": url, "auth": auth, "bodyMode": "stream", "streamPreviewBytes": 1024
+        }}]);
+        let run_id = start(&pool, &org_id, node, json!([]), "").await;
+        run_until_settled(&engine, 5).await;
+        let (_, state, error) = step(&pool, &run_id, "call").await;
+        let output = &state["output"];
+        let shown = output["body"].as_str().unwrap_or_else(|| panic!("{error}"));
+        let tail = &shown[filler.len()..];
+        assert!(
+            shown.len() <= 1024 && "[redacted]".starts_with(tail.trim_end_matches('y')),
+            "{before}: {tail}"
+        );
+        assert_eq!(output["streamedBytes"], json!(body.len()));
+        assert_eq!(output["streamTruncated"], json!(true));
+    }
+    // An error keeps 500 characters of the body.
+    let body = format!("{}{secret}{}", "x".repeat(490), "y".repeat(4000));
+    let url = split_body_stub(500, body, 495).await;
+    let node = json!([{ "id": "call", "type": "http", "config": {
+        "url": url, "auth": auth, "bodyMode": "stream", "streamPreviewBytes": 1024
+    }}]);
+    let run_id = start(&pool, &org_id, node, json!([]), "").await;
+    run_until_settled(&engine, 5).await;
+    let error = step(&pool, &run_id, "call").await.2.to_string();
+    assert!(
+        error.contains("x[redacted]") && !error.contains("echoed"),
+        "{error}"
+    );
+}

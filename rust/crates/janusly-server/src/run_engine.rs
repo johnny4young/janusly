@@ -6,6 +6,7 @@ use janusly_core::ai::{
     CallContext, GenerateTextInput, parse_json_value_bounded, safe_persist_payload,
 };
 use janusly_core::config::is_production;
+use janusly_core::mcp_protocol::scrub_secret_shapes_value;
 use janusly_core::orgconfig::{
     APPROVALS_REQUIRE_SECOND_PERSON_KEY, get_definition, resolve_one, scrub_secret_shapes,
 };
@@ -3375,7 +3376,8 @@ pub async fn check_loop_replay(
 fn bounded_healing_evidence(raw: &str, max_bytes: usize) -> String {
     let value = serde_json::from_str::<Value>(raw)
         .unwrap_or_else(|_| json!({ "unparseableEvidence": true }));
-    let bounded = safe_persist_payload(&value, &[], Some(max_bytes));
+    let scrubbed = scrub_secret_shapes_value(&value);
+    let bounded = safe_persist_payload(&scrubbed, &[], Some(max_bytes));
     scrub_secret_shapes(&bounded)
 }
 

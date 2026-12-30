@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use chrono::{DateTime, Utc};
-use janusly_core::dag_exec::{MIN_REDACTED_LENGTH, redact_values};
+use janusly_core::dag_exec::{MIN_REDACTED_LENGTH, TextLimit, redact_then_cut, redact_values};
 use serde_json::{Map, Value};
 
 #[derive(Default)]
@@ -96,6 +96,23 @@ impl ExecScope {
             Value::Object(map) => map,
             _ => Map::new(),
         }
+    }
+
+    /// Masks the secrets of this execution, then shortens the text. Pass
+    /// `cut_off` when the text itself is the start of something longer.
+    pub fn redact_then_cut(
+        &self,
+        text: &str,
+        cut_off: bool,
+        scrub: impl Fn(&str) -> String,
+        limit: TextLimit,
+    ) -> (String, bool) {
+        redact_then_cut(text, &self.lock(), cut_off, scrub, limit)
+    }
+
+    /// How far past a cut a reader must look to see a secret that crosses it.
+    pub fn longest_secret(&self) -> usize {
+        self.lock().iter().map(String::len).max().unwrap_or(0)
     }
 
     pub fn redact_text(&self, text: &str) -> String {

@@ -12,6 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use futures_util::TryStreamExt;
 use janusly_core::alerts_core::redact_db_error;
+use janusly_core::dag_exec::TextLimit;
 use janusly_core::tool_validation::{InputValidationOptions, validate_tool_input};
 use serde_json::{Map, Number, Value, json};
 use sqlx::postgres::types::Oid;
@@ -80,12 +81,9 @@ pub async fn run_db_tool(
 }
 
 pub fn safe_db_error(message: &str, scope: &ExecScope) -> String {
-    let mut safe = redact_db_error(&scope.redact_text(message));
-    if safe.len() > ERROR_MAX_BYTES {
-        let cut = (0..=ERROR_MAX_BYTES)
-            .rev()
-            .find(|i| safe.is_char_boundary(*i));
-        safe.truncate(cut.unwrap_or(0));
+    let limit = TextLimit::Bytes(ERROR_MAX_BYTES);
+    let (mut safe, cut) = scope.redact_then_cut(message, false, redact_db_error, limit);
+    if cut {
         safe.push('…');
     }
     safe

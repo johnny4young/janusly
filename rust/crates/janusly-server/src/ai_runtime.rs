@@ -20,6 +20,7 @@ use janusly_core::ai::{
     truncated_ai_error, valid_embedding_model, validate_embedding, validated_provider_usage,
     vector_literal, wins_beyond_chance,
 };
+use janusly_core::dag_exec::{TextLimit, redact_then_cut};
 use janusly_core::evidence::scrub_guidance_secrets;
 use janusly_core::orgconfig::{get_definition, resolve_one};
 use janusly_core::prompts::{PromptVariable, validate_prompt_name};
@@ -243,7 +244,8 @@ impl AnthropicClient {
                             }
                         }
                     } else {
-                        let classified = classify_http_status(status.as_u16(), &raw_body);
+                        let classified =
+                            classify_http_status(status.as_u16(), &raw_body, &self.cfg.api_key);
                         let retryable = matches!(status.as_u16(), 408 | 409 | 429 | 500..=599);
                         last_err = Some(classified);
                         if retryable && attempt + 1 < max_attempts {
@@ -505,8 +507,13 @@ async fn send_bounded_anthropic_request(
     Ok((status, buf))
 }
 
-fn classify_http_status(status: u16, body: &[u8]) -> AiError {
+/// A provider may repeat the key it refused, in any shape, so the key goes
+/// before the message is shortened.
+fn classify_http_status(status: u16, body: &[u8], api_key: &str) -> AiError {
     let raw_msg = String::from_utf8_lossy(body);
+    let whole = TextLimit::Bytes(usize::MAX);
+    let keys = [api_key.to_owned()];
+    let (raw_msg, _) = redact_then_cut(&raw_msg, &keys, false, str::to_owned, whole);
     let msg = compact_ai_message(&format!("{status}: {raw_msg}"));
     match status {
         401 | 403 => AiError::simple("auth", msg),

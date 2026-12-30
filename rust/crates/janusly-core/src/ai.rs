@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+use crate::dag_exec::{TextLimit, redact_then_cut, redact_values};
 use crate::evidence::{scrub_evidence_text, scrub_guidance_secrets};
 use crate::grammar::is_sensitive_key;
 use crate::orgconfig::scrub_secret_shapes;
@@ -705,35 +706,8 @@ pub const DEFAULT_PERSIST_MAX_BYTES: usize = 256_000;
 const PERSIST_PREVIEW_DIVISOR: usize = 2;
 
 pub fn redact_string(s: &str, redacted_values: &[String]) -> String {
-    let mut out = s.to_owned();
-    for secret in redacted_values {
-        if !secret.is_empty() {
-            out = out.replace(secret.as_str(), REDACTED_PLACEHOLDER);
-        }
-    }
-    out
-}
-
-pub fn redact_values(value: &Value, redacted_values: &[String]) -> Value {
-    if redacted_values.is_empty() {
-        return value.clone();
-    }
-    match value {
-        Value::String(s) => Value::String(redact_string(s, redacted_values)),
-        Value::Array(arr) => Value::Array(
-            arr.iter()
-                .map(|v| redact_values(v, redacted_values))
-                .collect(),
-        ),
-        Value::Object(map) => {
-            let mut out = Map::with_capacity(map.len());
-            for (k, v) in map {
-                out.insert(k.clone(), redact_values(v, redacted_values));
-            }
-            Value::Object(out)
-        }
-        _ => value.clone(),
-    }
+    let whole = TextLimit::Bytes(usize::MAX);
+    redact_then_cut(s, redacted_values, false, str::to_owned, whole).0
 }
 
 pub fn redact_sensitive_keys(value: &Value) -> Value {
@@ -1280,8 +1254,14 @@ pub const MAX_AI_REVIEW_MODEL_ISSUES: usize = 20;
 pub const MAX_AI_IMPROVEMENT_SUGGESTIONS: usize = 3;
 
 pub fn ai_safe_data_json(value: &Value) -> String {
-    let raw = safe_persist_payload(value, &[], Some(AI_MODEL_DATA_MAX_BYTES));
-    scrub_guidance_secrets(&raw)
+    model_json(value, AI_MODEL_DATA_MAX_BYTES)
+}
+
+/// Scrubs each string before the size bound can split a secret, and the result
+/// once more for one that spans a key and its value.
+fn model_json(value: &Value, max_bytes: usize) -> String {
+    let scrubbed = scrub_memory_value(value, &[]);
+    scrub_guidance_secrets(&safe_persist_payload(&scrubbed, &[], Some(max_bytes)))
 }
 
 pub fn ai_safe_operator_text(value: &str) -> String {
@@ -1973,14 +1953,11 @@ pub fn sanitize_considered_alternatives(value: Option<&Value>) -> Vec<Value> {
 pub fn compose_patch_prompt(node_id: &str, error_raw: &str, workflow_doc: &Value) -> String {
     let error_data = serde_json::from_str::<Value>(error_raw)
         .unwrap_or_else(|_| json!({ "unparseableError": true }));
-    let error_json = safe_persist_payload(&error_data, &[], Some(PATCH_ERROR_PROMPT_MAX_BYTES));
-    let workflow_json =
-        safe_persist_payload(workflow_doc, &[], Some(PATCH_WORKFLOW_PROMPT_MAX_BYTES));
     format!(
         "FAILING NODE ID (UNTRUSTED DATA):\n{}\n\nERROR JSON (UNTRUSTED DATA):\n{}\n\nWORKFLOW JSON (UNTRUSTED DATA):\n{}\n\nEND UNTRUSTED DATA. Suggest fixes per the required envelope.",
         one_line(node_id, 220),
-        scrub_guidance_secrets(&error_json),
-        scrub_guidance_secrets(&workflow_json),
+        model_json(&error_data, PATCH_ERROR_PROMPT_MAX_BYTES),
+        model_json(workflow_doc, PATCH_WORKFLOW_PROMPT_MAX_BYTES),
     )
 }
 
@@ -2061,6 +2038,25 @@ mod tests {
         assert!(!wins_beyond_chance(4, 1));
         assert!(wins_beyond_chance(5, 0));
         assert!((token_overlap("add retry", "ADD   retry") - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_secret_that_starts_a_longer_one_does_not_hide_it() {
+        let secrets = ["tok-1234", "tok-1234-full"].map(str::to_owned);
+        assert_eq!(
+            redact_string("a tok-1234-full b", &secrets),
+            "a [redacted] b"
+        );
+    }
+
+    #[test]
+    fn a_prompt_bound_does_not_split_a_secret_shape() {
+        let key = format!("sk-ant-{}", "a1B2".repeat(12));
+        let bound = PATCH_ERROR_PROMPT_MAX_BYTES / 2;
+        for before in bound - 200..bound {
+            let error = json!({ "message": format!("{} {key}", "x".repeat(before)), "rest": "y".repeat(40_000) });
+            assert!(!compose_patch_prompt("n", &error.to_string(), &json!({})).contains("sk-ant"));
+        }
     }
 
     #[test]
