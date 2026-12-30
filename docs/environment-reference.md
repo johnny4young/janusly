@@ -60,6 +60,13 @@ key to the host `.env` does not automatically forward it into a container.
 | `JANUSLY_FEEDBACK_MEMORY_QUEUE_CAPACITY` | Process | integer; `256`; 1–4096 | `docker-compose.yml`, `rust/crates/janusly-server/src/background_loops.rs` |
 | `JANUSLY_FEEDBACK_MEMORY_TIMEOUT_MS` | Process | integer milliseconds; `15000`; 1000–300000 | `docker-compose.yml`, `rust/crates/janusly-server/src/background_loops.rs` |
 | `RUST_LOG` | Process | `tracing-subscriber` filter; `info`; debug/info/warn/error, or per module | `rust/crates/janusly-server/src/main.rs` |
+| `JANUSLY_ACCESS_LOG` | Process | enum; `errors`; all/errors/off; none aliases off; unknown → errors, which includes aborted requests and requests of one second or more | `docker-compose.yml`, `rust/crates/janusly-server/src/telemetry.rs` |
+| `JANUSLY_DB_TRACING` | Process | off/false leaves out the PostgreSQL statement spans; other/unset follows `OTEL_EXPORTER` | `rust/crates/janusly-server/src/telemetry.rs` |
+| `OTEL_EXPORTER` | Platform | enum; empty/none → no export; console or otlp; unknown → warning without the value, and no export; application selector, not SDK standard | `docker-compose.yml`, `rust/crates/janusly-server/src/telemetry.rs` |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT` | Platform | http(s) URL; the first is used as given, the second gets `/v1/traces`; default `http://localhost:4318/v1/traces`; invalid → warning, and no export | `docker-compose.yml`, `rust/crates/janusly-server/src/telemetry.rs` |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_EXPORTER_OTLP_HEADERS` | Secret | comma-separated `name=value` with percent-encoded values; may contain credentials; never logged; invalid → warning, and no export | `rust/crates/janusly-server/src/telemetry.rs` |
+| `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`, `OTEL_EXPORTER_OTLP_TIMEOUT` | Platform | integer milliseconds; `10000`; invalid → default | `rust/crates/janusly-server/src/telemetry.rs` |
+| `OTEL_SERVICE_INSTANCE_ID` | Platform | string; empty → the instance label of `target_info`; instance label of the spans | `rust/crates/janusly-server/src/telemetry.rs` |
 | `JANUSLY_START_RATE_LIMIT_PER_MIN` | Process | positive integer; `30000`; invalid/nonpositive → default | `rust/crates/janusly-server/src/routes/run_lifecycle.rs` |
 | `JANUSLY_QUEUE_LAG_WARN_SECONDS` | Process | integer seconds; `60`; 1–86400; invalid → default | `rust/crates/janusly-core/src/system_ops.rs` |
 | `JANUSLY_MAINTENANCE_QUEUE_LAG_WARN_SECONDS` | Process | integer seconds; `300`; 1–86400; invalid → default | `rust/crates/janusly-core/src/system_ops.rs` |

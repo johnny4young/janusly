@@ -27,6 +27,7 @@ pub mod seed;
 pub mod semantic_recovery_engine;
 pub mod stream_hub;
 pub mod supabase;
+pub mod telemetry;
 pub mod upstream_poller;
 pub mod webdist;
 
@@ -51,6 +52,7 @@ use crate::ratelimit::RateLimiter;
 use crate::routes::status_page::StatusPageCache;
 use crate::routes::system_ops::QueueHealthCache;
 use crate::stream_hub::StreamHub;
+use crate::telemetry::RequestLog;
 use crate::webdist::WebDist;
 
 pub const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_secs(1);
@@ -141,9 +143,10 @@ async fn browser_headers_middleware(
 
     req.extensions_mut().insert(RequestId(request_id.clone()));
     let pattern = route_pattern(&req);
-    let started = std::time::Instant::now();
-    let mut res = next.run(req).await;
-    metrics::observe_http_request(&pattern, res.status().as_u16(), started.elapsed());
+    let request = RequestLog::start(&req, pattern.clone(), request_id.clone());
+    let mut res = request.scope(next.run(req)).await;
+    let elapsed = request.finish(&res);
+    metrics::observe_http_request(&pattern, res.status().as_u16(), elapsed);
     state
         .headers_policy
         .apply_to_response(res.headers_mut(), origin.as_deref(), &request_id);
@@ -197,5 +200,109 @@ pub(crate) async fn spa_fallback_handler(
                 r#"{"error":{"code":"not_found","message":"Not found"}}"#,
             ))
             .expect("404 response must build"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    use axum::extract::Path;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn state() -> AppState {
+        AppState {
+            headers_policy: BrowserHeadersPolicy::load(|_| None),
+            readiness_probe: None,
+            readiness_timeout: DEFAULT_READINESS_TIMEOUT,
+            auth: None,
+            master_keys: None,
+            limiter: None,
+            status_pages: StatusPageCache::new(),
+            queue_health: QueueHealthCache::new(),
+            stream_hub: StreamHub::new(),
+            shutdown_rx: tokio::sync::watch::channel(false).1,
+            web_dist: None,
+        }
+    }
+
+    /// Under the default policy, which keeps failures and slow requests.
+    #[tokio::test]
+    async fn a_request_without_a_response_is_logged_once_as_aborted() {
+        let lines = Lines::default();
+        let out = lines.clone();
+        let logs = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || out.clone());
+        let _logs = tracing::subscriber::set_default(logs.finish());
+
+        let act = |Path(action): Path<String>| async move {
+            match action.as_str() {
+                "panic" => panic!("a handler failed"),
+                "hang" => std::future::pending().await,
+                "fail" => StatusCode::BAD_GATEWAY,
+                _ => StatusCode::OK,
+            }
+        };
+        let app =
+            Router::new()
+                .route("/act/{action}", get(act))
+                .layer(middleware::from_fn_with_state(
+                    state(),
+                    browser_headers_middleware,
+                ));
+        for action in ["panic", "hang", "fail", "work"] {
+            let request = Request::builder()
+                .uri(format!("/act/{action}"))
+                .header(&X_REQUEST_ID, action)
+                .body(Body::empty())
+                .unwrap();
+            let mut answer = tokio::spawn(app.clone().oneshot(request));
+            let wait = tokio::time::timeout(Duration::from_millis(50), &mut answer);
+            if wait.await.is_err() {
+                // The server drops the future when the caller leaves.
+                answer.abort();
+                assert!(answer.await.unwrap_err().is_cancelled());
+            }
+        }
+
+        let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        let logged: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["fields"].take())
+            .filter(|fields| fields["message"] == "http request")
+            .collect();
+        let of = |action: &str| -> Vec<&serde_json::Value> {
+            let mine = |fields: &&serde_json::Value| fields["request_id"] == action;
+            logged.iter().filter(mine).collect()
+        };
+        for action in ["panic", "hang"] {
+            let lines = of(action);
+            assert_eq!(lines.len(), 1, "{action}: {text}");
+            assert_eq!(lines[0]["outcome"], "aborted");
+            assert!(lines[0]["status"].is_null());
+            assert_eq!(lines[0]["pattern"], "GET /act/{action}");
+        }
+        let failed = of("fail");
+        assert_eq!(failed.len(), 1, "{text}");
+        assert_eq!(failed[0]["status"], 502);
+        assert!(failed[0]["outcome"].is_null());
+        assert!(of("work").is_empty(), "{text}");
     }
 }

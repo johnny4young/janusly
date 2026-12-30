@@ -18,6 +18,11 @@ Alert rules and the bundled Grafana dashboard name only metric families
 scraped from the exact executable during E2E. Node execution latency is
 reported in seconds and carries only the bounded `node_type` catalog label.
 
+Request, run and step traces are opt-in, and failed or slow requests reach the
+access log. Both show route patterns, never paths. The exporter has its own
+bounded queue, so a collector that does not answer cannot slow a request, a run
+or shutdown. See [observability](../observability.md#traces).
+
 ## Runtime pools and background supervision
 
 The single-binary Rust runtime maintains separate bounded `SQLx` PostgreSQL

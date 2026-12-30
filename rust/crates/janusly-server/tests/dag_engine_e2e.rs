@@ -480,6 +480,18 @@ async fn dag_engine_executes_subworkflow_and_human_form_signed_resume() {
             .unwrap();
     assert_eq!(parent_status, "succeeded");
     assert_eq!(parent_out.unwrap().0["final"], json!("HELLO SUBWORKFLOW"));
+
+    let traces: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT DISTINCT trace_id FROM runs WHERE id = $1 OR parent_run_id = $1",
+    )
+    .bind(&parent_run_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        matches!(&traces[..], [Some(_)]),
+        "the child keeps the trace id of its parent: {traces:?}"
+    );
 }
 
 #[tokio::test]

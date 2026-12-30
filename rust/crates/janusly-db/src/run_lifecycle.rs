@@ -189,7 +189,7 @@ pub struct NewRunRow<'a> {
     pub parent_link_kind: Option<&'a str>,
     pub workflow_rollout_id: Option<&'a str>,
     pub workflow_rollout_variant: Option<&'a str>,
-    pub trace_id: Option<&'a str>,
+    pub trace_id: &'a str,
     pub workflow_id: Option<&'a str>,
     pub trigger_kind: Option<&'a str>,
 }
@@ -1935,11 +1935,12 @@ pub async fn insert_recovery_drill_run_tx(
     created_by: Option<&str>,
     created_at: DateTime<Utc>,
     workflow_id: Option<&str>,
+    trace_id: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO runs (id, org_id, workflow_version_id, status, input_json, created_by, \
-           replay_mode, validation_evidence_level, created_at, workflow_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, 'validation', 'static', $7, $8)",
+           replay_mode, validation_evidence_level, created_at, workflow_id, trace_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'validation', 'static', $7, $8, $9)",
     )
     .bind(id)
     .bind(org_id)
@@ -1949,6 +1950,7 @@ pub async fn insert_recovery_drill_run_tx(
     .bind(created_by)
     .bind(created_at)
     .bind(workflow_id)
+    .bind(trace_id)
     .execute(conn)
     .await?;
     Ok(())

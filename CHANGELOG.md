@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Traces and the HTTP access log are back.** `OTEL_EXPORTER=otlp` exports the
+  spans of requests, run starts, steps and SQL statements; it stays off by
+  default. Failed and slow requests write one log line, and `JANUSLY_ACCESS_LOG`
+  selects `all`, `errors` or `off`. Both show the route pattern, never the path
+  or the query. A subworkflow run shows the trace id of its root run again, and replays,
+  forks, sandbox runs and drills have one too.
+
 - **The SCIM directory and Schedule panels work again.** Both read a response
   shape the server does not send: a connected SCIM directory was never listed,
   so it could not be disconnected nor its groups mapped to roles, and the
