@@ -52,7 +52,7 @@ export const es: Dictionary = {
     postgres: 'Cola durable en PostgreSQL 18',
     mcp: 'Remote MCP + OAuth',
     lanes: 'Carriles por actor y aprobaciones',
-    otel: 'OpenTelemetry integrado',
+    metrics: 'Métricas Prometheus integradas',
   },
   why: {
     kicker: 'Por qué Janusly',
@@ -80,7 +80,7 @@ export const es: Dictionary = {
     operate: {
       title: 'Operar',
       body:
-        'Llaves de escritura en tres niveles, aprobaciones de publicación por segunda persona, presupuestos de IA por workflow, circuit breaker global y métricas OpenTelemetry listas para usar.',
+        'Llaves de escritura en tres niveles, aprobaciones de publicación por segunda persona, presupuestos de IA por workflow, circuit breaker global y métricas Prometheus listas para usar.',
       tag: 'Llaves de escritura · publicación gobernada',
     },
   },
@@ -335,7 +335,7 @@ export const es: Dictionary = {
         {
           area: 'Observabilidad',
           n8n: 'Endpoint de métricas y configuración externa de telemetría.',
-          janusly: 'Métricas y trazas OpenTelemetry integradas en el binario sobre un listener interno en loopback.',
+          janusly: 'Métricas Prometheus en un listener interno en loopback y logs JSON estructurados, integrados en el binario.',
         },
       ],
     },

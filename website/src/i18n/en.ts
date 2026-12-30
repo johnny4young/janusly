@@ -50,7 +50,7 @@ export const en = {
     postgres: 'PostgreSQL 18 durable queue',
     mcp: 'Remote MCP + OAuth',
     lanes: 'Actor lanes & human gates',
-    otel: 'OpenTelemetry built in',
+    metrics: 'Prometheus metrics built in',
   },
   why: {
     kicker: 'Why Janusly',
@@ -78,7 +78,7 @@ export const en = {
     operate: {
       title: 'Operate',
       body:
-        'Three-key write gates, second-person publish approvals, AI spend budgets per workflow, a global circuit breaker, and OpenTelemetry metrics out of the box.',
+        'Three-key write gates, second-person publish approvals, AI spend budgets per workflow, a global circuit breaker, and Prometheus metrics out of the box.',
       tag: 'Write keys · publish gates',
     },
   },
@@ -332,7 +332,7 @@ export const en = {
         {
           area: 'Observability',
           n8n: 'Metrics endpoint and external telemetry setup.',
-          janusly: 'OpenTelemetry metrics and traces built into the binary on a loopback internal listener.',
+          janusly: 'Prometheus metrics on a loopback internal listener and structured JSON logs, built in.',
         },
       ],
     },
