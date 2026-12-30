@@ -18,9 +18,13 @@ maintained.
 
 ## Dependency scanning
 
-CI runs `pnpm audit:ci` (`pnpm audit --audit-level=moderate`) for `/web`,
-`npm audit --audit-level=moderate` for `/website`, and
-`cargo deny check` (advisories, bans, licenses, sources) for the Rust workspace
-on every push and pull request.
-Any temporary exception in `rust/deny.toml` must be documented with its
-dependency chain, applicability analysis, removal condition, and review date.
+On pull requests and pushes to `main`, CI scans each area the change touches:
+`pnpm audit --audit-level=moderate` for `/web`, `npm audit --audit-level=moderate`
+for `/website`, and `cargo deny check` (advisories, bans, licenses, sources) for
+the Rust workspace.
+
+`rust/deny.toml` ignores two informational "unmaintained" notices, neither of
+which reports a vulnerability: RUSTSEC-2026-0543 (`chrono`, used directly and
+through `sqlx`) and RUSTSEC-2026-0555 (`chrono-tz`, used directly). Any other
+temporary exception must be documented here with the dependency chain,
+applicability analysis, removal condition, and review date.

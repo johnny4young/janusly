@@ -92,7 +92,7 @@ export function FormField({
         'aria-errormessage': errorId,
         'aria-invalid': Boolean(error),
       })}
-      {hint ? <div id={hintId} className="ui-field__hint">{hint}</div> : null}
+      {hint ? <div id={hintId} className="ui-field__hint"><span>{hint}</span></div> : null}
       {error ? <div id={errorId} className="ui-field__error" role="alert">{error}</div> : null}
     </div>
   )

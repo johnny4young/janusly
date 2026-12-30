@@ -4,20 +4,10 @@
   max-width: 620px;
 }
 
-.we-agent-dialog > form {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-
 .we-agent-dialog__body {
   display: flex;
-  flex: 1;
   flex-direction: column;
   gap: 14px;
-  min-height: 0;
   overflow-y: auto;
 }
 

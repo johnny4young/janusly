@@ -85,7 +85,8 @@ describe('<HomeInvestigationPanel />', () => {
     fireEvent.click(screen.getByTestId('home-investigation-action'))
     expect(onOpenRecoveryQueue).toHaveBeenCalledWith('dlq-9')
 
-    fireEvent.keyDown(screen.getByTestId('home-investigation-panel'), { key: 'Escape' })
+    // Handled here, so an operator panel open beside it stays.
+    expect(fireEvent.keyDown(screen.getByTestId('home-investigation-panel'), { key: 'Escape' })).toBe(false)
     expect(onClose).toHaveBeenCalled()
   })
 
