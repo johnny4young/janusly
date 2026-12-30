@@ -1755,8 +1755,27 @@ async fn the_healing_sweep_scans_the_organizations_that_opted_in() {
         start(&pool, org_id, node, json!([]), "").await;
         run_until_settled(&engine, 3).await;
     }
+    // A full page of other organizations, which failed only once, comes first.
+    for sql in [
+        "INSERT INTO org_configs (id, org_id, key, value_json, category, description, value_type) SELECT '0-page-' || n, '0-page-' || n, 'autoHealing.enabled', 'true', 'test', 'test', 'test' FROM generate_series(1, 101) n",
+        "INSERT INTO dead_letters SELECT (jsonb_populate_record(dl, jsonb_build_object('id', '0-page-' || n, 'org_id', '0-page-' || n))).* FROM dead_letters dl, generate_series(1, 101) n WHERE dl.id = (SELECT id FROM dead_letters WHERE org_id = $1 LIMIT 1)",
+    ] {
+        let query = sqlx::query(sql);
+        let query = if sql.contains("$1") {
+            query.bind(&other)
+        } else {
+            query
+        };
+        query.execute(&pool).await.unwrap();
+    }
     let state = app_state(&pool);
     let swept = janusly_server::run_engine::sweep_auto_healing(&state, &pool).await;
+    for sql in [
+        "DELETE FROM dead_letters WHERE org_id LIKE '0-page-%'",
+        "DELETE FROM org_configs WHERE org_id LIKE '0-page-%'",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
     swept.unwrap();
     let proposals = async |org_id: &str| -> Vec<(String, bool)> {
         sqlx::query_as(

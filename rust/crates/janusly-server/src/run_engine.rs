@@ -3539,12 +3539,19 @@ pub async fn sweep_auto_healing(
 ) -> Result<AutoHealingSweep, String> {
     let mut proposed = 0;
     let since = Utc::now() - ChronoDuration::days(AUTO_HEALING_WINDOW_DAYS);
-    for org_id in db_rl::list_healing_candidate_orgs(pool, since)
-        .await
-        .map_err(|e| format!("list healing organizations: {e}"))?
-    {
-        if auto_healing_enabled(pool, &org_id).await {
-            proposed += propose_healing(state, pool, &org_id).await;
+    let mut after = String::new();
+    loop {
+        let page = db_rl::list_healing_candidate_orgs(pool, since, &after)
+            .await
+            .map_err(|e| format!("list healing organizations: {e}"))?;
+        for org_id in &page {
+            if auto_healing_enabled(pool, org_id).await {
+                proposed += propose_healing(state, pool, org_id).await;
+            }
+        }
+        match page.into_iter().next_back() {
+            Some(last) => after = last,
+            None => break,
         }
     }
     let (promoted, rejected) = promote_validated_healing_runs(pool)

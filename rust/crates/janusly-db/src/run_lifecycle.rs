@@ -1748,20 +1748,23 @@ pub struct HealingCandidateRow {
     pub node_json: Json<Box<RawValue>>,
 }
 
-/// Organizations that opted in and have recent open failures. The opt-in is part
-/// of the query so the limit cannot leave one of them out.
+/// The next page of organizations, after the id `after`, that opted in and have
+/// recent open failures.
 pub async fn list_healing_candidate_orgs(
     pool: &PgPool,
     since: DateTime<Utc>,
+    after: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT DISTINCT dl.org_id FROM dead_letters dl \
          WHERE dl.status = 'open' AND dl.created_at >= $1 \
            AND EXISTS (SELECT 1 FROM org_configs c WHERE c.org_id = dl.org_id \
                        AND c.key = 'autoHealing.enabled' AND c.value_json = 'true'::jsonb) \
-         LIMIT 100",
+           AND dl.org_id > $2 \
+         ORDER BY dl.org_id LIMIT 100",
     )
     .bind(since)
+    .bind(after)
     .fetch_all(pool)
     .await
 }
