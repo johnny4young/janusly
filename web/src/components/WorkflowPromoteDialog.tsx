@@ -16,7 +16,7 @@ export type PromoteDraft = {
   minimumSuccessRatePercent: number
 }
 
-// Form bounds for operator input mirror internal/engine/rollouts.go.
+// Form bounds for operator input mirror rust/crates/janusly-core/src/ops_rollout.rs.
 const FIELDS = [
   ['trafficPercent', 'traffic', 1, 50], // wire-policy: form bound.
   ['minimumSampleSize', 'sample', 5, 100], // wire-policy: form bound.

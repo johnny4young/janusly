@@ -10,7 +10,7 @@
  * request bodies.
  *
  * Used by:
- * - `internal/httpapi/productsurface.go` onboarding routes — derives each milestone from
+ * - `routes/productsurface.rs` onboarding routes — derives each milestone from
  *   durable org-state and composes the `OnboardingState` response.
  * - The backend onboarding store — the persisted
  *   `onboarding_progress.step` high-water column stores one of

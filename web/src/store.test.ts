@@ -262,6 +262,18 @@ describe('useWorkflowStore', () => {
     expect(state.workflowRevision).toBe(revision + 1)
   })
 
+  it('staggers repeated duplicates of the same step', () => {
+    useWorkflowStore.getState().addNode('noop', { x: 100, y: 200 })
+    const id = useWorkflowStore.getState().nodes[0].id
+
+    useWorkflowStore.getState().duplicateNode(id)
+    useWorkflowStore.getState().duplicateNode(id)
+
+    expect(useWorkflowStore.getState().nodes.map((node) => node.position)).toEqual([
+      { x: 100, y: 200 }, { x: 132, y: 232 }, { x: 172, y: 272 },
+    ])
+  })
+
   it('updateSelectedNodeType swaps type and config with the matching preset', () => {
     useWorkflowStore.getState().addNode('noop')
     const id = useWorkflowStore.getState().nodes[0].id

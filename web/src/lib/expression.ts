@@ -15,7 +15,7 @@
  *
  * Invariants:
  * - Don't expand the grammar without updating
- *   `internal/httpapi/ai_generate_prompt.txt` so the
+ *   `assets/ai_generate_prompt.txt` so the
  *   LLM knows what's emittable. The grammar is published in the system
  *   prompt.
  * - The evaluator must NEVER do template substitution. Template values

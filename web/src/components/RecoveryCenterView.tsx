@@ -8,6 +8,7 @@ import { HomeBudgetBanner } from './recovery-center/HomeBudgetBanner'
 import { HomeDecisionInbox } from './recovery-center/HomeDecisionInbox'
 import { HomeHealthSummary } from './recovery-center/HomeHealthSummary'
 import { HomeOperatorField } from './recovery-center/HomeOperatorField'
+import { returnFocusFromPanel } from './recovery-center/home-side-panel'
 import { decisionKey, decisionTarget, firstDecision } from './recovery-center/decision-inbox-model'
 import { downtimeSeverity, type RecommendedAction } from './recovery-center/recovery-center-model'
 import { useT } from '../i18n'
@@ -46,7 +47,7 @@ export function RecoveryCenterView({ model }: { model: RecoveryCenterController 
   }
   const closeInvestigation = () => {
     setOpened(null)
-    investigateTrigger.current?.focus()
+    returnFocusFromPanel(investigateTrigger.current)
   }
 
   const items = useMemo(() => needsYou.status === 'ready' ? needsYou.inbox.items : [], [needsYou])

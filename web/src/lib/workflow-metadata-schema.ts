@@ -7,11 +7,10 @@
  *
  * Used by:
  *  - Backend workflow metadata storage (read + upsert)
- *  - `internal/httpapi/workflowmetadata.go` (GET + POST)
+ *  - `routes/workflow_meta.rs` (GET + POST)
  *  - `web/src/components/WorkflowMetadataPanel.tsx` (edit form)
  *  - `web/src/components/WorkflowAboutCard.tsx` (read-only display)
  *  - The recovery runtime (severity default)
- *  - `internal/httpapi/recoveryitems.go` (owner default on assign)
  *
  * Invariants:
  *  - `runbookMarkdown` is capped at 32 KiB of UTF-8 data so an

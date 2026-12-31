@@ -5,6 +5,7 @@ import { tApiError, useT } from '../../i18n'
 import { isGetRunsRunIdInvestigationResponse } from '../../lib/api-guards/operations/GetRunsRunIdInvestigation'
 import type { ApiResponse } from '../../lib/api-types.generated'
 import { Button } from '../ui/Button'
+import { useSidePanelEscape } from './home-side-panel'
 import './home-operator-panel.css'
 import './home-investigation-panel.css'
 
@@ -32,6 +33,7 @@ export function HomeInvestigationPanel({ runId, title, onClose, onOpenRun, onOpe
   const [settled, setSettled] = useState<{ runId: string; data?: Investigation; failed?: string } | null>(null)
 
   useEffect(() => { panelRef.current?.focus() }, [])
+  useSidePanelEscape(panelRef, onClose)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -85,11 +87,6 @@ export function HomeInvestigationPanel({ runId, title, onClose, onOpenRun, onOpe
       role="dialog"
       aria-labelledby={titleId}
       tabIndex={-1}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape') return
-        event.preventDefault()
-        onClose()
-      }}
       data-testid="home-investigation-panel"
     >
       <header className="we-home-operator-panel__head">

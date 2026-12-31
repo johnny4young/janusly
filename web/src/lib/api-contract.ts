@@ -1,7 +1,7 @@
 /**
  * Zero-dependency path catalogs for the stable `/v1` API lane.
  *
- * Used by `internal/contract` and `web/src/api.ts`. Keeping the
+ * Used by `web/scripts/check-raw-v1-reads.mjs` and `web/src/api.ts`. Keeping the
  * values here prevents the browser transport map from drifting from OpenAPI.
  */
 

@@ -70,7 +70,6 @@ describe('<HomeOperatorField />', () => {
     expect(screen.getByTestId('home-operator-panel')).toBeInTheDocument()
     unmount()
 
-    render(<div role="dialog" aria-modal="true" inert />)
     fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(screen.queryByTestId('home-operator-panel')).toBeNull()
   })

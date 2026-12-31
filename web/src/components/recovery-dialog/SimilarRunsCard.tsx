@@ -16,8 +16,6 @@ type SimilarRun = {
   id: string
   content: string
   similarity: number
-  runId?: string
-  metadata?: Record<string, unknown>
 }
 
 const MAX_SHOWN = 3
@@ -32,15 +30,7 @@ function parseEntries(payload: unknown): SimilarRun[] {
     const entry = raw as Record<string, unknown>
     if (typeof entry.id !== 'string' || typeof entry.content !== 'string') continue
     if (typeof entry.similarity !== 'number') continue
-    rows.push({
-      id: entry.id,
-      content: entry.content,
-      similarity: entry.similarity,
-      runId: typeof entry.runId === 'string' ? entry.runId : undefined,
-      metadata: entry.metadata && typeof entry.metadata === 'object'
-        ? (entry.metadata as Record<string, unknown>)
-        : undefined,
-    })
+    rows.push({ id: entry.id, content: entry.content, similarity: entry.similarity })
   }
   return rows
 }

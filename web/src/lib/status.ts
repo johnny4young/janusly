@@ -11,7 +11,7 @@
  * - The backend run and node persistence layer —
  *   wire-side comparisons, `inArray` clauses on cancellation paths, and
  *   terminal-status guards.
- * - `internal/httpapi/runroutes.go` — `/run/cancel`'s
+ * - `routes/run_lifecycle.rs` — `/run/cancel`'s
  *   "already-terminal" guard.
  * - `web/src/App.tsx`, `web/src/components/RightPanel.tsx` —
  *   active-run polling shutdown and the Cancel button's disabled state.

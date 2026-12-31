@@ -62,31 +62,32 @@ export function useKeyboardShortcuts({
 }: KeyboardShortcutHandlers): void {
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      const isTypingInForm = isKeyboardShortcutTypingTarget(event.target)
+      const hasMod = event.metaKey || event.ctrlKey
+      const isPlainMod = hasMod && !event.shiftKey && !event.altKey
+      const isPlainKey = !hasMod && !isKeyboardShortcutTypingTarget(event.target)
       const destination = DESTINATION_SHORTCUTS[event.key]
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && destination) {
+      if (isPlainMod && destination) {
         event.preventDefault()
         onOpenDestination(destination)
         return
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if (hasMod && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         onTogglePalette()
         return
       }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 's') {
+      if (isPlainMod && event.key.toLowerCase() === 's') {
         event.preventDefault()
         onSave()
         return
       }
-      if (event.key === '?' && !isTypingInForm && !event.metaKey && !event.ctrlKey) {
+      if (event.key === '?' && isPlainKey) {
         event.preventDefault()
         onToggleShortcuts()
         return
       }
       // An open modal owns the keyboard; Quick jump does not open over it.
-      if (event.key === '/' && !isTypingInForm && !event.metaKey && !event.ctrlKey
-        && !document.querySelector('[aria-modal="true"]')) {
+      if (event.key === '/' && isPlainKey && !document.querySelector('[aria-modal="true"]')) {
         event.preventDefault()
         onOpenPalette()
         return

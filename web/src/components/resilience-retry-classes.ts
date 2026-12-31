@@ -9,8 +9,8 @@
  * attempts on a guaranteed loss. Selecting classes here narrows retries to
  * transient failures; a client error then fails fast.
  *
- * Each key is a pattern string the engine's `classifyError`/`shouldRetry`
- * already emit and match (`internal/engine/retry.go`):
+ * Each key is a pattern string the engine's `classify_error`/`should_retry`
+ * already emit and match (`rust/crates/janusly-core/src/dag_exec.rs`):
  * - `5xx`     — server-error status family (transient)
  * - `429`     — rate limited (transient)
  * - `timeout` — synthetic timeout label (incl. the executor's own)

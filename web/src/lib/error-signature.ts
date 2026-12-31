@@ -19,18 +19,16 @@
  * `SECRET_VALUE_PATTERNS` scrub at the end of this module is the last
  * line of defence against that.
  *
- * Lives in `src/lib` (zero runtime deps) so it can be imported
- * from both the engine (the failure-clustering surface) and the web
- * bundle (the recovery dialog's same-failure check). The engine
- * re-exports for back-compat with consumers importing
- * `internal/signature`.
+ * Lives in `src/lib` (zero runtime deps) for the recovery dialog's
+ * same-failure check. The server's own implementation is
+ * `rust/crates/janusly-core/src/signature.rs`.
  *
  * Used by:
  *   - The backend failure-cluster aggregator.
  *   - The backend data layer exposes the samples.
- *   - `internal/httpapi/clusters.go:GET /dlq/clusters` ties them
+ *   - `GET /dlq/clusters` (`routes/recovery.rs`) ties them
  *     together.
- *   - `internal/httpapi/workflowhealth.go:GET /workflows/health/delta`
+ *   - `GET /workflows/health/delta` (`routes/workflow_health.rs`)
  *     runs the same-failure check against the caller-supplied prior
  *     signature.
  *   - `web/src/components/RecoveryDialog.tsx` derives the prior

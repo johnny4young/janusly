@@ -17,6 +17,7 @@ import { useWorkflowStore } from '../../store'
 import type { ActiveTab } from '../../types'
 import type { DeadLetter } from '../dead-letter-types'
 import { Button } from '../ui/Button'
+import { useSidePanelEscape } from './home-side-panel'
 import './home-operator-panel.css'
 
 /** `runId` asks about that run; without it the question is about the loaded draft. */
@@ -113,17 +114,7 @@ export function HomeOperatorPanel({
     ;(panel?.querySelector<HTMLInputElement>('input') ?? panel)?.focus()
   }, [])
 
-  useEffect(() => {
-    // Home stays usable behind the panel, so focus may be elsewhere; a menu or modal on top closes first.
-    // The closed mobile drawer stays mounted as an inert modal, so it does not count.
-    const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
-      if (document.querySelector('[aria-modal="true"]:not([inert])')) return
-      onClose()
-    }
-    window.addEventListener('keydown', onWindowKeyDown)
-    return () => { window.removeEventListener('keydown', onWindowKeyDown) }
-  }, [onClose])
+  useSidePanelEscape(panelRef, onClose)
 
   useEffect(() => {
     if (!request || (!request.runId && useWorkflowStore.getState().nodes.length === 0)) return

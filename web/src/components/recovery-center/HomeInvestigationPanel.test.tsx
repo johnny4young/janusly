@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { contractApi } from '../../api'
 import { changeAppLanguage } from '../../i18n'
 import { HomeInvestigationPanel } from './HomeInvestigationPanel'
+import { HomeOperatorPanel } from './HomeOperatorPanel'
 
 vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api')>()),
@@ -97,6 +99,58 @@ describe('<HomeInvestigationPanel />', () => {
     })
     expect(await screen.findByTestId('home-investigation-conclusion')).toHaveTextContent('No cause was validated.')
     expect(screen.queryByTestId('home-investigation-action')).toBeNull()
+  })
+
+  it('closes on Escape from anywhere on Home, unless something on top takes it', async () => {
+    const { onClose } = setup()
+    await screen.findByTestId('home-investigation-steps')
+    render(<textarea aria-label="Handoff answer" />)
+    const field = screen.getByLabelText('Handoff answer')
+    field.focus()
+
+    fireEvent.keyDown(field, { key: 'Escape', isComposing: true })
+    const { unmount } = render(<div role="dialog" aria-modal="true" />)
+    fireEvent.keyDown(field, { key: 'Escape' })
+    unmount()
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes one side panel per Escape, the focused one first', async () => {
+    const order: string[] = []
+    function Both() {
+      const [open, setOpen] = useState(['operator', 'investigation'])
+      const close = (name: string) => () => { order.push(name); setOpen((all) => all.filter((item) => item !== name)) }
+      return (
+        <>
+          {open.includes('operator') && (
+            <HomeOperatorPanel request={null} openFailures={[]} onAsk={vi.fn()} onClose={close('operator')} onOpenTab={vi.fn()}
+              onOpenRun={vi.fn()} onOpenRecoveryQueue={vi.fn()} composer={<input aria-label="Question" />} />
+          )}
+          {open.includes('investigation') && (
+            <HomeInvestigationPanel runId="run-x" title="t" onClose={close('investigation')} onOpenRun={vi.fn()} onOpenRecoveryQueue={vi.fn()} />
+          )}
+        </>
+      )
+    }
+    vi.mocked(contractApi).mockResolvedValue(investigation as never)
+    const { unmount } = render(<Both />)
+    await screen.findByTestId('home-investigation-steps')
+    screen.getByLabelText('Question').focus()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(order).toEqual(['operator'])
+    unmount()
+
+    order.length = 0
+    render(<Both />)
+    await screen.findByTestId('home-investigation-steps')
+    act(() => { (document.activeElement as HTMLElement).blur() })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(order).toEqual(['investigation'])
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(order).toEqual(['investigation', 'operator'])
   })
 
   it('reports a failed load without inventing causes', async () => {

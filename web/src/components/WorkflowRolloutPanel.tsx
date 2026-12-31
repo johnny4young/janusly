@@ -43,7 +43,7 @@ const WorkflowPromoteDialog = lazy(() => import('./WorkflowPromoteDialog').then(
   default: module.WorkflowPromoteDialog,
 })))
 
-// Form defaults for operator input mirror internal/engine/rollouts.go.
+// Form defaults for operator input mirror rust/crates/janusly-core/src/ops_rollout.rs.
 const DEFAULT_DRAFT: PromoteDraft = {
   baselineVersionId: '',
   trafficPercent: 10, // wire-policy: form default.
