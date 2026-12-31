@@ -42,12 +42,15 @@ describe('<Layout /> mobile navigation', () => {
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(drawer).toHaveAttribute('inert')
     expect(drawer).toHaveAttribute('aria-hidden', 'true')
+    // Quick jump and Escape handlers yield to any mounted modal, so a closed drawer must not claim to be one.
+    expect(drawer).not.toHaveAttribute('aria-modal')
 
     fireEvent.click(trigger)
     const close = await screen.findByRole('button', { name: 'Close navigation' })
     await waitFor(() => expect(close).toHaveFocus())
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
     expect(drawer).not.toHaveAttribute('inert')
+    expect(drawer).toHaveAttribute('aria-modal', 'true')
     expect(document.body.style.overflow).toBe('hidden')
   })
 

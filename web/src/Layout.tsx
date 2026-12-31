@@ -101,7 +101,7 @@ export function Layout({ sidebar, main, panel, header, overlay }: {
           id="workspace-sidebar"
           className={`workspace-sidebar ${mobileNavOpen ? 'workspace-sidebar--mobile-open' : ''}`}
           role={isMobile ? 'dialog' : undefined}
-          aria-modal={isMobile ? true : undefined}
+          aria-modal={isMobile && mobileNavOpen ? true : undefined}
           aria-label={isMobile ? t('layout.mobileNav.label') : undefined}
           aria-hidden={isMobile && !mobileNavOpen ? true : undefined}
           inert={isMobile && !mobileNavOpen}

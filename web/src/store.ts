@@ -128,6 +128,15 @@ export function registerNodePlacementResolver(resolver: NodePlacementResolver): 
   }
 }
 
+/** Stagger away from occupied coordinates so repeated adds and duplicates stay visible. */
+function staggeredPosition(nodes: WorkflowGraphNode[], start: { x: number; y: number }) {
+  let position = start
+  while (nodes.some((node) => Math.abs(node.position.x - position.x) < 24 && Math.abs(node.position.y - position.y) < 24)) {
+    position = { x: position.x + 40, y: position.y + 40 }
+  }
+  return position
+}
+
 type NewestSavedVersion = { workflowId: string; version: number }
 
 function newerSaved(known: NewestSavedVersion | null, workflowId: string, version: number | undefined): NewestSavedVersion | null {
@@ -579,13 +588,8 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   addNode: (type, position) => {
     const id = crypto.randomUUID().slice(0, 8)
     set((state) => {
-      let resolved = position ?? nodePlacementResolver?.() ?? { x: 120 + state.nodes.length * 80, y: 120 + state.nodes.length * 40 }
-      if (!position) {
-        // Stagger away from occupied coordinates so repeated "+ Add step" clicks stay visible.
-        while (state.nodes.some((node) => Math.abs(node.position.x - resolved.x) < 24 && Math.abs(node.position.y - resolved.y) < 24)) {
-          resolved = { x: resolved.x + 40, y: resolved.y + 40 }
-        }
-      }
+      const resolved = position
+        ?? staggeredPosition(state.nodes, nodePlacementResolver?.() ?? { x: 120 + state.nodes.length * 80, y: 120 + state.nodes.length * 40 })
       return {
         workflowDirty: true,
         workflowRevision: state.workflowRevision + 1,
@@ -615,7 +619,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
         nodes: state.nodes.concat({
           id,
           type: source.type,
-          position: { x: source.position.x + 32, y: source.position.y + 32 },
+          position: staggeredPosition(state.nodes, { x: source.position.x + 32, y: source.position.y + 32 }),
           data: {
             ...source.data,
             config: structuredClone(source.data.config),

@@ -73,9 +73,8 @@ export function normalizeConsideredAlternatives(value: unknown): ConsideredAlter
 
 /**
  * Minimum gap (in confidence points) between the calibrated and raw
- * values before the "(model self-rated X%)" subtitle is shown. Mirrors
- * the server calibration policy in `internal/recovery/calibration.go`
- * (kept as a local literal because the web bundle can't import engine).
+ * values before the "(model self-rated X%)" subtitle is shown. The
+ * server applies the calibration itself in `rust/crates/janusly-core/src/ai.rs`.
  */
 export const CALIBRATION_SUBTITLE_DELTA = 10
 

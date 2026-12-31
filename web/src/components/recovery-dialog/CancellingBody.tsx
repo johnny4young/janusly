@@ -107,12 +107,11 @@ export function CancellingBody({
           {t('recoveryDialog.cancelling.skipClose')}
         </button>
         <div className="we-recovery-cancelling__primary">
-          <Button variant="secondary" type="button"  onClick={onBack}>
+          <Button variant="secondary" onClick={onBack}>
             {t('common.back')}
           </Button>
-          <Button variant="primary"
-            type="button"
-
+          <Button
+            variant="primary"
             onClick={() => onSubmit(comment.trim())}
             disabled={comment.trim().length === 0}
           >

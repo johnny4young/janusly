@@ -967,7 +967,8 @@ Investigate action. It opens a second lazy, non-modal side panel that reads
 `GET /v1/runs/{runId}/investigation` and shows the same rules-based result as
 Steps, an ordered list of checks with their evidence runs, or Tree, the question
 with one card per cause. Tabs follow the arrow-key tab pattern and closing
-returns focus to Investigate. The panel belongs to the workspace it was opened
+returns focus to Investigate unless another Home field holds it. With both side
+panels open, Escape closes one per press: the focused one, else the one on top. The panel belongs to the workspace it was opened
 in; switching workspace closes it and the Operator panel and drops their reads. Its only action, Fix in Recover, opens the Recover
 queue on the open failure, where Suggest fix keeps its own permissions and
 confirmation; the server omits it when nothing is validated or the role cannot

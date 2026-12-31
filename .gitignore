@@ -1,10 +1,6 @@
 node_modules/
 .pnpm-store/
 dist/
-# The Go binary needs a tracked fallback file so //go:embed compiles from a
-# clean checkout. Generated frontend assets remain ignored except for it.
-!internal/webdist/dist/
-!internal/webdist/dist/index.html
 .playwright-cli/
 .playwright-mcp/
 web/playwright-report/
@@ -37,17 +33,6 @@ default.profraw
 # Dev-harness state (generated credential master key, local scratch).
 .dev/
 
-# `go build ./cmd/<name>` drops the executable in the repository root.
-# The documented helper commands (seed, admin, loadgen, mcp, contract,
-# artifact) would otherwise show up as untracked litter after every build.
-/admin
-/api
-/artifact
-/contract
-/loadgen
-/mcp
-/seed
-
 # design-sync (claude.ai/design) — staged converter + regenerated output.
 # Durable sync inputs under web/.design-sync/ (config.json, NOTES.md,
 # conventions.md, previews/, overrides/, fonts/) ARE committed; the rest is
@@ -61,5 +46,5 @@ web/.design-sync/compiled.css
 web/index.d.ts
 web/types/
 
-# Rust Strangler workspace build output
+# Rust build output
 rust/target/

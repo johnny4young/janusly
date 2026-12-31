@@ -22,7 +22,7 @@
  *
  * Used by:
  *  - Backend snippet storage (custom-snippet CRUD; validates rows)
- *  - `internal/httpapi/productsurface.go` snippets routes (list built-ins + custom; create)
+ *  - `routes/productsurface.rs` snippets routes (list built-ins + custom; create)
  *  - `web/src/components/SnippetInsertMenu.tsx` (Inspector "Insert snippet…")
  *  - `web/src/App.tsx` (Cmd+K palette → insert)
  *

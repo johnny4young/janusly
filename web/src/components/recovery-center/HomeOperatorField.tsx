@@ -3,6 +3,7 @@ import { Sparkles } from 'lucide-react'
 import { useT } from '../../i18n'
 import { useWorkflowStore } from '../../store'
 import { Button } from '../ui/Button'
+import { returnFocusFromPanel } from './home-side-panel'
 import type { HomeOperatorPanelProps, OperatorRequest } from './HomeOperatorPanel'
 import './recovery-center.css'
 
@@ -20,11 +21,9 @@ export function HomeOperatorField(props: Omit<HomeOperatorPanelProps, 'request' 
   const [request, setRequest] = useState<OperatorRequest | null>(null)
 
   const close = () => {
-    const focused = document.activeElement
     setOpen(false)
     setRequest(null)
-    // Escape also closes the panel while someone types elsewhere on Home; their field keeps focus.
-    if (!focused || focused === document.body || focused.closest('.we-home-operator-panel')) openRef.current?.focus()
+    returnFocusFromPanel(openRef.current)
   }
 
   const ask = (next: OperatorRequest) => {

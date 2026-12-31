@@ -151,7 +151,7 @@ export function healthBand(score: number | null): 'high' | 'mid' | 'low' | 'unkn
 
 // ─────────────────────────────────────────────────────────────────────────
 // Operator Brief — runtime decoder + presentation projection only. Ranking,
-// authority, evidence and targets are owned by internal/operations.
+// authority, evidence and targets are owned by the server (`routes/reports.rs`).
 // ─────────────────────────────────────────────────────────────────────────
 
 export type RecommendedActionSeverity = 'cobalt' | 'cyan' | 'success' | 'warning' | 'danger'

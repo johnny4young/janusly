@@ -5,14 +5,14 @@
  * closed Janusly status enum.
  *
  * Pure, zero-I/O — safe to import from web bundle + engine + api + data. The
- * background poller in `internal/upstream` fetches
+ * background poller in `rust/crates/janusly-server/src/upstream_poller.rs` fetches
  * the feed through the `fetchHttpTarget` SSRF chokepoint and then calls the
  * parse helper here; the helper itself never touches the network.
  *
  * Used by:
  *  - Backend source storage (CRUD + derived status)
- *  - `internal/upstream` (poll + parse + evaluate)
- *  - `internal/httpapi/upstreamhealth.go` (admin CRUD + force-run)
+ *  - `upstream_poller.rs` (poll + parse + evaluate)
+ *  - `routes/upstream_health.rs` (admin CRUD + force-run)
  *  - `web/src/components/UpstreamHealthPanel.tsx` (admin form + status list)
  *
  * Invariants:
