@@ -953,8 +953,9 @@ reports the warning threshold crossed.
 The Operator panel is a lazy chunk with its own stylesheet, loaded the first time
 the operator opens Ask Janusly in the hero. It is a non-modal side panel that holds
 the question field: Home stays usable behind it, the field takes focus on open, and
-closing or Escape returns focus to Ask Janusly. A typed question goes to `/ai/explain-workflow` when a draft is
-loaded, otherwise to `/ai/explain-run` for the most recent open failure. The
+closing or Escape returns focus to Ask Janusly unless another Home field holds it.
+A typed question goes to `/ai/explain-workflow` when a draft is loaded, otherwise to
+`/ai/explain-run` for the most recent open failure. The
 panel cites only the run in the response's `report.summary.runId`. Its action opens
 the recovery case when that run is the failed run Home asked about; workflow
 answers return no run, so they cite nothing and offer only AI Studio. A fallback

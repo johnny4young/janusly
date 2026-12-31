@@ -1,5 +1,5 @@
 /**
- * Write .br and .gz siblings for text files in the build output so the Go
+ * Write .br and .gz siblings for text files in the build output so the Rust
  * server never compresses on a request. Siblings no smaller than the source are skipped.
  */
 
@@ -8,7 +8,7 @@ import { extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { brotliCompress, constants, gzip } from 'node:zlib'
 
-// Keep in sync with `compressible` in internal/webdist/webdist.go.
+// Keep in sync with `compressible` in rust/crates/janusly-server/src/webdist.rs.
 export const COMPRESSIBLE_EXTENSIONS = new Set([
   '.css', '.html', '.js', '.json', '.map', '.mjs', '.svg', '.txt', '.webmanifest', '.xml',
 ])

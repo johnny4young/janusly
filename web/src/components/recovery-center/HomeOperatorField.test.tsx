@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../../api'
@@ -56,6 +56,37 @@ describe('<HomeOperatorField />', () => {
     expect(await screen.findByTestId('home-operator-panel')).toContainElement(screen.getByTestId('home-operator-field'))
     expect(screen.getByTestId('home-operator-ask')).toBeDisabled()
     expect(api).not.toHaveBeenCalled()
+  })
+
+  it('closes on Escape from anywhere on Home, unless a menu or modal on top takes it', async () => {
+    await setup()
+    const handled = createEvent.keyDown(document.body, { key: 'Escape' })
+    handled.preventDefault()
+    fireEvent(document.body, handled)
+    expect(screen.getByTestId('home-operator-panel')).toBeInTheDocument()
+
+    const { unmount } = render(<div role="dialog" aria-modal="true" />)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.getByTestId('home-operator-panel')).toBeInTheDocument()
+    unmount()
+
+    render(<div role="dialog" aria-modal="true" inert />)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.queryByTestId('home-operator-panel')).toBeNull()
+  })
+
+  it('leaves focus and IME composition alone when Escape comes from another field', async () => {
+    await setup()
+    render(<textarea aria-label="Handoff answer" />)
+    const field = screen.getByLabelText('Handoff answer')
+    field.focus()
+
+    fireEvent.keyDown(field, { key: 'Escape', isComposing: true })
+    expect(screen.getByTestId('home-operator-panel')).toBeInTheDocument()
+
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(screen.queryByTestId('home-operator-panel')).toBeNull()
+    expect(field).toHaveFocus()
   })
 
   it('answers about the failed run without AI, says so, and cites the returned run', async () => {

@@ -789,6 +789,13 @@
   animation: run-input-rise 160ms ease-out;
 }
 
+/* A form around the body and footer passes the height limit on, so the body scrolls. */
+.run-input-dialog > form:not(.run-input-dialog__body) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .run-input-dialog__header {
   display: grid;
   grid-template-columns: auto 1fr auto;

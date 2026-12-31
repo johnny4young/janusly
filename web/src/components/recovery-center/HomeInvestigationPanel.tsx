@@ -85,7 +85,11 @@ export function HomeInvestigationPanel({ runId, title, onClose, onOpenRun, onOpe
       role="dialog"
       aria-labelledby={titleId}
       tabIndex={-1}
-      onKeyDown={(event) => { if (event.key === 'Escape') onClose() }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        onClose()
+      }}
       data-testid="home-investigation-panel"
     >
       <header className="we-home-operator-panel__head">
