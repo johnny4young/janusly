@@ -23,8 +23,16 @@ On pull requests and pushes to `main`, CI scans each area the change touches:
 for `/website`, and `cargo deny check` (advisories, bans, licenses, sources) for
 the Rust workspace.
 
-`rust/deny.toml` ignores two informational "unmaintained" notices, neither of
-which reports a vulnerability: RUSTSEC-2026-0543 (`chrono`, used directly and
-through `sqlx`) and RUSTSEC-2026-0555 (`chrono-tz`, used directly). Any
-temporary exception must be documented here with the dependency chain,
+`rust/deny.toml` ignores two informational "unmaintained" notices:
+
+- **Advisories:** RUSTSEC-2026-0543 (`chrono`) and RUSTSEC-2026-0555 (`chrono-tz`).
+- **Dependency chain:** the Rust crates use both directly; `sqlx` and `chrono-tz`
+  also bring in `chrono`.
+- **Applicability:** neither notice reports a vulnerability. Vulnerabilities and
+  yanked crates still fail the check.
+- **Removal condition:** both crates are replaced by `jiff`, including the `sqlx`
+  `chrono` feature.
+- **Review date:** 2027-03-31.
+
+Any temporary exception must be documented here with the dependency chain,
 applicability analysis, removal condition, and review date.
