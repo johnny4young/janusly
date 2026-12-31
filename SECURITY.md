@@ -19,12 +19,21 @@ maintained.
 
 ## Dependency scanning
 
-CI runs `pnpm audit:ci` (`pnpm audit --audit-level=moderate`) for `/web`,
-`npm audit --audit-level=moderate` for `/website`, and
-`cargo deny check` (advisories, bans, licenses, sources) for the Rust workspace
-on pull requests and pushes to `main` that touch the matching code.
-`rust/deny.toml` ignores two `unmaintained` notices, neither of which reports a
-vulnerability: RUSTSEC-2026-0543 (`chrono`) and RUSTSEC-2026-0555
-(`chrono-tz`), both direct workspace dependencies, until they are replaced or
-maintained again. A temporary exception must be documented here with the
-dependency chain, applicability analysis, removal condition, and review date.
+On pull requests and pushes to `main`, CI scans each area the change touches:
+`pnpm audit --audit-level=moderate` for `/web`, `npm audit --audit-level=moderate`
+for `/website`, and `cargo deny check` (advisories, bans, licenses, sources) for
+the Rust workspace.
+
+`rust/deny.toml` ignores two informational "unmaintained" notices:
+
+- **Advisories:** RUSTSEC-2026-0543 (`chrono`) and RUSTSEC-2026-0555 (`chrono-tz`).
+- **Dependency chain:** the Rust crates use both directly; `sqlx` and `chrono-tz`
+  also bring in `chrono`.
+- **Applicability:** neither notice reports a vulnerability. Vulnerabilities and
+  yanked crates still fail the check.
+- **Removal condition:** both crates are replaced by `jiff`, including the `sqlx`
+  `chrono` feature.
+- **Review date:** 2027-03-31.
+
+Any temporary exception must be documented here with the dependency chain,
+applicability analysis, removal condition, and review date.
